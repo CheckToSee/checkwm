@@ -115,7 +115,7 @@ struct AXWindow: Hashable {
 
     // MARK: - C API plumbing
 
-    private static func copyAttribute(_ name: String, of element: AXUIElement) -> CFTypeRef? {
+    static func copyAttribute(_ name: String, of element: AXUIElement) -> CFTypeRef? {
         var value: CFTypeRef?
         let error = AXUIElementCopyAttributeValue(element, name as CFString, &value)
         return error == .success ? value : nil

@@ -18,6 +18,8 @@ final class WindowManager {
     /// Saved windows not found yet, for example because they're on another desktop.
     private var unclaimed: [SavedState.Window] = []
     private var hasStarted = false
+    /// The app we asked for a new window, so we can focus it when it appears.
+    private var awaitingWindowFrom: pid_t?
     private var pendingSave: DispatchWorkItem?
 
     private var isLayoutScheduled = false
@@ -110,6 +112,43 @@ final class WindowManager {
 
     // MARK: - Commands
 
+    func perform(_ command: Command, config: Config) {
+        switch command {
+        case .focus(let direction): focusNeighbor(toward: direction)
+        case .move(let direction): moveFocusedWindow(to: direction)
+        case .switchToWorkspace(let number): switchToWorkspace(number)
+        case .sendToWorkspace(let number): sendFocusedWindow(toWorkspace: number)
+        case .fullscreen: toggleFullscreen()
+        case .float: toggleFloating()
+        case .close: closeFocusedWindow()
+        case .openTerminal: openWindow(of: AppLauncher.find(config.terminal))
+        case .openBrowser: openWindow(of: AppLauncher.findBrowser(config.browser))
+        case .openFiles: openWindow(of: AppLauncher.finder)
+        }
+    }
+
+    /// Opens a new window in the current workspace, starting the app if needed.
+    private func openWindow(of url: URL?) {
+        guard let url else { return }  // Already reported when the config was loaded.
+        guard let app = AppLauncher.runningApp(at: url) else {
+            AppLauncher.launch(url)
+            return
+        }
+        // Don't activate the app yet: that would focus one of its existing windows, which
+        // could be in another workspace.
+        let pid = app.processIdentifier
+        awaitingWindowFrom = pid
+        guard AppLauncher.requestNewWindow(in: app) else {
+            NSLog("my-wm: %@ has no Cmd+N menu item", app.localizedName ?? "the app")
+            awaitingWindowFrom = nil
+            AppLauncher.launch(url)
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+            if self?.awaitingWindowFrom == pid { self?.awaitingWindowFrom = nil }
+        }
+    }
+
     /// Moves a tiled window along the row. Anything else snaps to half of the screen.
     func moveFocusedWindow(to direction: Direction) {
         guard let window = AXWindow.focused() else {
@@ -195,6 +234,11 @@ final class WindowManager {
         case .opened:
             state.add(window)
             if hasStarted { claimSavedPlaces(for: [window]) }
+            if let pid = awaitingWindowFrom, window.pid == pid {
+                awaitingWindowFrom = nil
+                layOut()
+                focus(window)
+            }
             // Some apps set their own size just after opening, so check again.
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
                 self?.scheduleLayout()

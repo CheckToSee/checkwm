@@ -1,6 +1,5 @@
 import AppKit
 import ApplicationServices
-import Carbon.HIToolbox
 import WMCore
 
 /// Owns the menu bar item and responds to app lifecycle events.
@@ -10,17 +9,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let hotkeys = Hotkeys()
     private let windowManager = WindowManager()
     private var terminationSignal: DispatchSourceSignal?
+    private var problems: [String] = []
+    private let problemsItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     private let permissionItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let menu = NSMenu()
         menu.delegate = self
         menu.addItem(permissionItem)
+        menu.addItem(problemsItem)
         menu.addItem(.separator())
         let gatherItem = menu.addItem(
             withTitle: "Bring All Windows Here", action: #selector(gatherAllWindows), keyEquivalent: ""
         )
         gatherItem.target = self
+        menu.addItem(withTitle: "Edit Config", action: #selector(openConfig), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "Reload Config", action: #selector(loadConfig), keyEquivalent: "").target = self
+        menu.addItem(.separator())
         menu.addItem(
             withTitle: "Quit my-wm",
             action: #selector(NSApplication.terminate(_:)),
@@ -38,7 +43,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         requestAccessibilityPermission()
         AXWindow.setMessagingTimeout(seconds: 0.5)
-        registerHotkeys()
+        loadConfig()
         startWhenPermitted()
     }
 
@@ -70,43 +75,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    private func registerHotkeys() {
-        let modifiers = controlKey | optionKey
-        let bindings: [(key: Int, direction: Direction)] = [
-            (kVK_ANSI_H, .left), (kVK_ANSI_J, .down), (kVK_ANSI_K, .up), (kVK_ANSI_L, .right),
-            (kVK_LeftArrow, .left), (kVK_RightArrow, .right),
-        ]
-        // As in i3: the plain keys change focus, and adding Shift moves the window.
-        for (key, direction) in bindings {
-            hotkeys.register(key: key, modifiers: modifiers) { [windowManager] in
-                windowManager.focusNeighbor(toward: direction)
+    /// Reads the config file and replaces all shortcuts with the ones it describes.
+    @objc private func loadConfig() {
+        let config = ConfigFile.load()
+        problems = config.problems
+        if AppLauncher.find(config.terminal) == nil { problems.append("Can't find \(config.terminal)") }
+        if AppLauncher.findBrowser(config.browser) == nil { problems.append("Can't find \(config.browser)") }
+
+        hotkeys.unregisterAll()
+        for (combo, command) in config.bindings {
+            let problem = hotkeys.register(combo) { [windowManager] in
+                windowManager.perform(command, config: config)
             }
-            hotkeys.register(key: key, modifiers: modifiers | shiftKey) { [windowManager] in
-                windowManager.moveFocusedWindow(to: direction)
-            }
+            if let problem { problems.append(problem) }
         }
-        hotkeys.register(key: kVK_ANSI_F, modifiers: modifiers) { [windowManager] in
-            windowManager.toggleFullscreen()
-        }
-        hotkeys.register(key: kVK_ANSI_F, modifiers: modifiers | shiftKey) { [windowManager] in
-            windowManager.toggleFloating()
-        }
-        hotkeys.register(key: kVK_ANSI_Q, modifiers: modifiers) { [windowManager] in
-            windowManager.closeFocusedWindow()
-        }
-        // The key codes for the digits aren't consecutive, so they have to be listed.
-        let digits = [
-            kVK_ANSI_1, kVK_ANSI_2, kVK_ANSI_3, kVK_ANSI_4, kVK_ANSI_5,
-            kVK_ANSI_6, kVK_ANSI_7, kVK_ANSI_8, kVK_ANSI_9,
-        ]
-        for (index, key) in digits.enumerated() {
-            hotkeys.register(key: key, modifiers: modifiers) { [windowManager] in
-                windowManager.switchToWorkspace(index + 1)
-            }
-            hotkeys.register(key: key, modifiers: modifiers | shiftKey) { [windowManager] in
-                windowManager.sendFocusedWindow(toWorkspace: index + 1)
-            }
-        }
+        problems.forEach { NSLog("my-wm: config: %@", $0) }
+        NSLog("my-wm: loaded %d shortcuts", config.bindings.count)
+    }
+
+    @objc private func openConfig() {
+        // The file has no extension, so macOS needs to be told which app to use.
+        let editor = URL(fileURLWithPath: "/System/Applications/TextEdit.app")
+        NSWorkspace.shared.open([ConfigFile.url], withApplicationAt: editor, configuration: NSWorkspace.OpenConfiguration())
     }
 
     // Called each time the menu opens, so the status shown is always current.
@@ -114,6 +104,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         permissionItem.title = AXIsProcessTrusted()
             ? "Accessibility: granted"
             : "Accessibility: not granted"
+        problemsItem.isHidden = problems.isEmpty
+        problemsItem.title = "Config problems"
+        let details = NSMenu()
+        problems.forEach { details.addItem(withTitle: $0, action: nil, keyEquivalent: "") }
+        problemsItem.submenu = details
     }
 
     /// Shows the system prompt if permission is missing; does nothing if already granted.

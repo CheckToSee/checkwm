@@ -160,6 +160,46 @@ check(matches([a, b], [traits(1, "z", x: 9, width: 300)]).isEmpty, "an unclear m
 check(matches([a], [traits(1, "a", x: 9)], exactOnly: true).isEmpty, "exact matching needs title and position")
 check(matches([a, a], [a, a]).count == 2, "identical windows are each used once")
 
+// Config
+func ctrlAlt(_ key: String, shift: Bool = false) -> KeyCombo {
+    KeyCombo(key: key, modifiers: shift ? [.ctrl, .alt, .shift] : [.ctrl, .alt])
+}
+let standard = Config("")
+check(standard.problems.isEmpty && standard.bindings.count == 36, "the defaults are valid")
+check(standard.bindings[ctrlAlt("h")] == .focus(.left) && standard.bindings[ctrlAlt("h", shift: true)] == .move(.left),
+      "default focus and move")
+check(standard.bindings[ctrlAlt("9", shift: true)] == .sendToWorkspace(9), "default workspace shortcuts")
+check(standard.bindings[ctrlAlt("return")] == .openTerminal && standard.bindings[ctrlAlt("b")] == .openBrowser
+      && standard.bindings[ctrlAlt("e")] == .openFiles, "default app shortcuts")
+check(Config(Config.template).bindings == standard.bindings && Config(Config.template).problems.isEmpty,
+      "the untouched template changes nothing")
+let custom = Config("""
+    set browser Google Chrome
+      # a comment
+    bind Cmd+Shift+H workspace 3
+    bind ctrl+alt+h close
+    unbind ctrl+alt+q
+    """)
+check(custom.problems.isEmpty && custom.browser == "Google Chrome" && custom.terminal == "Terminal",
+      "app names can contain spaces")
+check(custom.bindings[KeyCombo(key: "h", modifiers: [.cmd, .shift])] == .switchToWorkspace(3), "adding a shortcut")
+check(custom.bindings[ctrlAlt("h")] == .close, "replacing a default shortcut")
+check(custom.bindings[ctrlAlt("q")] == nil, "removing a default shortcut")
+let broken = Config("""
+    bind ctrl+alt+x explode
+    bind h focus left
+    bind shift+h focus left
+    bind ctrl+hyper+h focus left
+    bind ctrl+ focus left
+    bind ctrl+alt+x focus sideways
+    bind ctrl+alt+x workspace 10
+    set color blue
+    hello
+    bind ctrl+alt+z float
+    """)
+check(broken.problems.count == 9 && broken.problems[0].hasPrefix("Line 1:"), "bad lines are reported with their number")
+check(broken.bindings[ctrlAlt("z")] == .float && broken.bindings.count == 37, "good lines still apply")
+
 // Fullscreen
 var full = WorkspaceState<Int>()
 for window in 1...3 { full.add(window) }

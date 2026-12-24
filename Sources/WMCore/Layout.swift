@@ -1,6 +1,6 @@
 import CoreGraphics
 
-public enum Direction {
+public enum Direction: String {
     case left, down, up, right
 }
 
