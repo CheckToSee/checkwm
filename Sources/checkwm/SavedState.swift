@@ -11,6 +11,8 @@ struct SavedState: Codable {
     }
 
     var active: Int
+    /// Missing from files saved before checkwm supported several displays.
+    var displays: DisplayState?
     var windows: [Window]
 
     private static let file = FileManager.default

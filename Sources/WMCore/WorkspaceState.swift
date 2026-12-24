@@ -6,16 +6,39 @@ public struct Placement: Codable, Equatable {
     public var isFullscreen: Bool
 }
 
+/// Which workspace each display shows, for saving.
+public struct DisplayState: Codable, Equatable {
+    public var shown: [String: Int]
+    public var homes: [Int: String]
+    public var focused: String
+}
+
 /// Which windows belong to which workspace, in what order, and which one had focus.
 /// Every window is in exactly one workspace, either tiled in its row or floating.
+/// Every display shows exactly one workspace, and no workspace is on two displays.
 public struct WorkspaceState<Window: Hashable> {
-    public private(set) var active = 1
     private var rows: [Int: TilingRow<Window>] = [:]
     private var floating: [Window: Int] = [:]
     private var focused: [Int: Window] = [:]
     private var fullscreen: [Int: Window] = [:]
 
+    /// Connected displays, main one first. Starts with a stand-in until `setDisplays`.
+    public private(set) var displays = [Self.noDisplay]
+    public private(set) var focusedDisplay = Self.noDisplay
+    private var shown = [Self.noDisplay: 1]
+    /// The display each workspace belongs to, even while that display is unplugged.
+    private var homes: [Int: String] = [1: Self.noDisplay]
+    /// What unplugged displays were showing, and what a stand-in display showed before.
+    private var remembered: [String: Int] = [:]
+
+    private static var noDisplay: String { "?" }
+
     public init() {}
+
+    // MARK: - Looking things up
+
+    /// The workspace shown on the focused display.
+    public var active: Int { shown[focusedDisplay]! }
 
     public var allWindows: [Window] {
         rows.keys.sorted().flatMap { rows[$0]!.windows } + floating.keys
@@ -23,18 +46,17 @@ public struct WorkspaceState<Window: Hashable> {
 
     /// The workspaces that have any windows, in order.
     public var occupied: [Int] {
-        let tiled = rows.filter { !$0.value.windows.isEmpty }.map(\.key)
-        return Set(tiled + floating.values).sorted()
+        (1...9).filter(hasWindows)
     }
-
-    /// The tiled windows of the active workspace, left to right.
-    public var activeRow: [Window] { rows[active]?.windows ?? [] }
 
     /// The window that last had focus in the active workspace.
     public var activeFocus: Window? { focused[active] }
 
-    /// The window filling the active workspace, if any. The others there should be hidden.
-    public var activeFullscreen: Window? { fullscreen[active] }
+    /// The tiled windows of a workspace, left to right.
+    public func row(_ workspace: Int) -> [Window] { rows[workspace]?.windows ?? [] }
+
+    /// The window filling a workspace, if any. The others there should be hidden.
+    public func fullscreenWindow(in workspace: Int) -> Window? { fullscreen[workspace] }
 
     public func workspace(of window: Window) -> Int? {
         floating[window] ?? rows.first { $0.value.windows.contains(window) }?.key
@@ -42,10 +64,97 @@ public struct WorkspaceState<Window: Hashable> {
 
     public func isFloating(_ window: Window) -> Bool { floating[window] != nil }
 
-    /// Tiles a new window in the active workspace, just right of the focused one.
-    public mutating func add(_ window: Window) {
-        guard workspace(of: window) == nil else { return }
-        rows[active, default: TilingRow()].insert(window, after: activeFocus)
+    public func workspace(on display: String) -> Int? { shown[display] }
+
+    /// The display a workspace is on right now, or nil if it's hidden.
+    public func display(showing workspace: Int) -> String? {
+        shown.first { $0.value == workspace }?.key
+    }
+
+    private func hasWindows(_ workspace: Int) -> Bool {
+        !row(workspace).isEmpty || floating.values.contains(workspace)
+    }
+
+    // MARK: - Displays
+
+    /// Call when displays are connected or disconnected. Up to nine are supported.
+    /// The active workspace stays on screen, moving to the main display if its own is gone.
+    public mutating func setDisplays(_ ids: [String]) {
+        let ids = Array(ids.prefix(9))
+        guard !ids.isEmpty, ids != displays else { return }
+        let lastActive = active
+        for id in displays where !ids.contains(id) { remembered[id] = shown.removeValue(forKey: id) }
+
+        // A returning display takes back its workspace from the one that was standing in.
+        for id in ids where shown[id] == nil {
+            if let workspace = remembered[id], homes[workspace] == id, let standIn = display(showing: workspace) {
+                shown[standIn] = nil
+            }
+        }
+        for id in ids where shown[id] == nil {
+            let free = (1...9).filter { display(showing: $0) == nil }
+            // In order: what it showed before, its own windows, an empty workspace, anything.
+            let choice = remembered[id].flatMap { free.contains($0) ? $0 : nil }
+                ?? free.first { hasWindows($0) && homes[$0] == id }
+                ?? free.first { !hasWindows($0) }
+                ?? free[0]
+            shown[id] = choice
+            if !hasWindows(choice) || homes[choice] == nil { homes[choice] = id }
+            remembered[id] = nil
+        }
+        if display(showing: lastActive) == nil {
+            remembered[ids[0]] = shown[ids[0]]
+            shown[ids[0]] = lastActive
+        }
+        // The stand-in from before the first call was never a real display.
+        for (workspace, home) in homes where home == Self.noDisplay { homes[workspace] = ids[0] }
+        remembered[Self.noDisplay] = nil
+        focusedDisplay = display(showing: lastActive)!
+        displays = ids
+    }
+
+    public mutating func focusDisplay(_ id: String) {
+        guard shown[id] != nil else { return }
+        focusedDisplay = id
+    }
+
+    /// Goes to a workspace: on the display already showing it, else on the one it belongs to.
+    public mutating func activate(_ number: Int) {
+        if let display = display(showing: number) {
+            focusedDisplay = display
+            return
+        }
+        let home = hasWindows(number) ? homes[number] : nil
+        if let home, displays.contains(home) { focusedDisplay = home }
+        shown[focusedDisplay] = number
+        remembered[focusedDisplay] = nil
+        // If its own display is unplugged, it's only visiting this one.
+        if home == nil { homes[number] = focusedDisplay }
+    }
+
+    public var displayState: DisplayState {
+        DisplayState(shown: shown, homes: homes, focused: focusedDisplay)
+    }
+
+    /// Call before `setDisplays`, which then adjusts it to the displays connected now.
+    public mutating func restoreDisplays(_ saved: DisplayState) {
+        let numbers = Array(saved.shown.values) + saved.homes.keys
+        guard saved.shown[saved.focused] != nil, Set(saved.shown.values).count == saved.shown.count,
+              numbers.allSatisfy((1...9).contains)
+        else { return }
+        shown = saved.shown
+        homes = saved.homes
+        focusedDisplay = saved.focused
+        displays = saved.shown.keys.sorted()
+    }
+
+    // MARK: - Windows
+
+    /// Tiles a new window just right of the focused one, in the active workspace by default.
+    public mutating func add(_ window: Window, to workspace: Int? = nil) {
+        guard self.workspace(of: window) == nil else { return }
+        let home = workspace ?? active
+        rows[home, default: TilingRow()].insert(window, after: focused[home])
     }
 
     public mutating func remove(_ window: Window) {
@@ -56,15 +165,12 @@ public struct WorkspaceState<Window: Hashable> {
         if fullscreen[home] == window { fullscreen[home] = nil }
     }
 
-    public mutating func activate(_ number: Int) {
-        active = number
-    }
-
     /// Focusing a different window ends fullscreen, since that window would be hidden.
     public mutating func noteFocus(_ window: Window) {
         guard let home = workspace(of: window) else { return }
         focused[home] = window
         if fullscreen[home] != window { fullscreen[home] = nil }
+        if let display = display(showing: home) { focusedDisplay = display }
     }
 
     public mutating func toggleFullscreen(_ window: Window) {
@@ -76,6 +182,7 @@ public struct WorkspaceState<Window: Hashable> {
 
     public mutating func send(_ window: Window, to number: Int) {
         guard let home = workspace(of: window), home != number else { return }
+        if !hasWindows(number), display(showing: number) == nil { homes[number] = focusedDisplay }
         let wasFloating = isFloating(window)
         remove(window)
         if wasFloating {
@@ -126,10 +233,27 @@ public struct WorkspaceState<Window: Hashable> {
     public func neighbor(
         of window: Window, toward direction: Direction, among visible: Set<Window>
     ) -> Window? {
-        rows[active]?.neighbor(of: window, toward: direction, among: visible)
+        guard let home = workspace(of: window) else { return nil }
+        return rows[home]?.neighbor(of: window, toward: direction, among: visible)
     }
 
     public mutating func move(_ window: Window, toward direction: Direction, among visible: Set<Window>) {
-        rows[active]?.move(window, toward: direction, among: visible)
+        guard let home = workspace(of: window) else { return }
+        rows[home]?.move(window, toward: direction, among: visible)
+    }
+
+    /// Moves a tiled window to another display's workspace, entering from the side it came
+    /// from, and keeps it focused.
+    public mutating func move(_ window: Window, toward direction: Direction, ontoDisplay display: String) {
+        guard let target = shown[display], let home = workspace(of: window), home != target,
+              !isFloating(window)
+        else { return }
+        remove(window)
+        switch direction {
+        case .right: rows[target, default: TilingRow()].insertFirst(window)
+        case .left: rows[target, default: TilingRow()].insert(window, after: nil)
+        case .up, .down: rows[target, default: TilingRow()].insert(window, after: focused[target])
+        }
+        noteFocus(window)
     }
 }

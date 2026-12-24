@@ -17,6 +17,11 @@ public struct TilingRow<Window: Hashable> {
         }
     }
 
+    public mutating func insertFirst(_ window: Window) {
+        guard !windows.contains(window) else { return }
+        windows.insert(window, at: 0)
+    }
+
     public mutating func remove(_ window: Window) {
         windows.removeAll { $0 == window }
     }

@@ -1,8 +1,16 @@
 import AppKit
 
-/// Draws the menu bar icon: one numbered box per workspace, filled for the active one.
-func workspaceIndicator(active: Int, occupied: [Int]) -> NSImage {
-    let numbers = Set(occupied + [active]).sorted()
+struct WorkspaceSummary: Equatable {
+    var active: Int
+    /// The workspaces on screen, one per display, including the active one.
+    var shown: [Int]
+    var occupied: [Int]
+}
+
+/// Draws the menu bar icon: one numbered box per workspace in use. The active one is filled,
+/// and those showing on other displays are lightly shaded.
+func workspaceIndicator(_ summary: WorkspaceSummary) -> NSImage {
+    let numbers = Set(summary.occupied + summary.shown).sorted()
     let box = NSSize(width: 36, height: 18)
     let spacing: CGFloat = 4
     let width = CGFloat(numbers.count) * (box.width + spacing) - spacing
@@ -10,13 +18,18 @@ func workspaceIndicator(active: Int, occupied: [Int]) -> NSImage {
     let image = NSImage(size: NSSize(width: width, height: box.height), flipped: false) { _ in
         for (index, number) in numbers.enumerated() {
             let origin = NSPoint(x: CGFloat(index) * (box.width + spacing), y: 0)
-            drawBox(number, in: NSRect(origin: origin, size: box), filled: number == active)
+            let rect = NSRect(origin: origin, size: box)
+            if number != summary.active, summary.shown.contains(number) {
+                NSColor.black.withAlphaComponent(0.3).setFill()
+                NSBezierPath(roundedRect: rect, xRadius: 4, yRadius: 4).fill()
+            }
+            drawBox(number, in: rect, filled: number == summary.active)
         }
         return true
     }
     // A template image is recolored by macOS to suit a light or dark menu bar.
     image.isTemplate = true
-    image.accessibilityDescription = "Workspace \(active)"
+    image.accessibilityDescription = "Workspace \(summary.active)"
     return image
 }
 

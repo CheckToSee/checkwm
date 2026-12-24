@@ -33,11 +33,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         )
 
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        item.button?.image = workspaceIndicator(active: 1, occupied: [])
+        item.button?.image = workspaceIndicator(WorkspaceSummary(active: 1, shown: [1], occupied: []))
         item.menu = menu
         statusItem = item
-        windowManager.onWorkspacesChange = { [weak item] active, occupied in
-            item?.button?.image = workspaceIndicator(active: active, occupied: occupied)
+        windowManager.onWorkspacesChange = { [weak item] summary in
+            item?.button?.image = workspaceIndicator(summary)
         }
         quitCleanlyOnTerminationSignal()
 
