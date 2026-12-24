@@ -80,7 +80,7 @@ public struct Config {
             line.isEmpty || line.hasPrefix("#") ? String(line) : "#\(line)"
         }
         return """
-            # my-wm config. Remove the # in front of a setting to change it, then choose
+            # checkwm config. Remove the # in front of a setting to change it, then choose
             # "Reload Config" from the menu. Anything you leave out keeps its default.
             #
             # Modifiers: ctrl, alt (Option), shift, cmd

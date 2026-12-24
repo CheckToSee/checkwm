@@ -27,7 +27,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(withTitle: "Reload Config", action: #selector(loadConfig), keyEquivalent: "").target = self
         menu.addItem(.separator())
         menu.addItem(
-            withTitle: "Quit my-wm",
+            withTitle: "Quit checkwm",
             action: #selector(NSApplication.terminate(_:)),
             keyEquivalent: "q"
         )
@@ -89,8 +89,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             if let problem { problems.append(problem) }
         }
-        problems.forEach { NSLog("my-wm: config: %@", $0) }
-        NSLog("my-wm: loaded %d shortcuts", config.bindings.count)
+        problems.forEach { NSLog("checkwm: config: %@", $0) }
+        NSLog("checkwm: loaded %d shortcuts", config.bindings.count)
     }
 
     @objc private func openConfig() {

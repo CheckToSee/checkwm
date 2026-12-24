@@ -1,6 +1,6 @@
 import CoreGraphics
 
-/// What we can know about a window that still holds after my-wm restarts.
+/// What we can know about a window that still holds after checkwm restarts.
 public struct WindowTraits: Codable, Equatable {
     public var pid: Int32
     /// Tells a restarted app from the old one, since macOS reuses process IDs.

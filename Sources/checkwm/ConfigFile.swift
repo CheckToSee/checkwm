@@ -1,10 +1,10 @@
 import Foundation
 import WMCore
 
-/// The user's config file, at ~/.config/my-wm/config.
+/// The user's config file, at ~/.config/checkwm/config.
 enum ConfigFile {
     static let url = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent(".config/my-wm/config")
+        .appendingPathComponent(".config/checkwm/config")
 
     static func load() -> Config {
         createIfMissing()
@@ -25,7 +25,7 @@ enum ConfigFile {
             )
             try Config.template.write(to: url, atomically: true, encoding: .utf8)
         } catch {
-            NSLog("my-wm: could not create the config file: %@", "\(error)")
+            NSLog("checkwm: could not create the config file: %@", "\(error)")
         }
     }
 }

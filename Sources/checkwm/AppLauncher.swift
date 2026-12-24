@@ -32,7 +32,7 @@ enum AppLauncher {
 
     static func launch(_ url: URL) {
         NSWorkspace.shared.openApplication(at: url, configuration: .init()) { _, error in
-            if let error { NSLog("my-wm: could not open %@: %@", url.path, "\(error)") }
+            if let error { NSLog("checkwm: could not open %@: %@", url.path, "\(error)") }
         }
     }
 

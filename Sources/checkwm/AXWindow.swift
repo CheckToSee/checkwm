@@ -71,12 +71,12 @@ struct AXWindow: Hashable {
         guard let button = Self.copyAttribute(kAXCloseButtonAttribute, of: element),
               CFGetTypeID(button) == AXUIElementGetTypeID()
         else {
-            NSLog("my-wm: the focused window has no close button")
+            NSLog("checkwm: the focused window has no close button")
             return
         }
         let error = AXUIElementPerformAction(button as! AXUIElement, kAXPressAction as CFString)
         if error != .success {
-            NSLog("my-wm: could not close the window (AXError %d)", error.rawValue)
+            NSLog("checkwm: could not close the window (AXError %d)", error.rawValue)
         }
     }
 
@@ -134,7 +134,7 @@ struct AXWindow: Hashable {
         guard let value = withUnsafePointer(to: newValue, { AXValueCreate(type, $0) }) else { return }
         let error = AXUIElementSetAttributeValue(element, name as CFString, value)
         if error != .success {
-            NSLog("my-wm: could not set %@ (AXError %d)", name, error.rawValue)
+            NSLog("checkwm: could not set %@ (AXError %d)", name, error.rawValue)
         }
     }
 }

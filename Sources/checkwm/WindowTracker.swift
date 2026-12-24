@@ -113,7 +113,7 @@ final class WindowTracker {
                 self?.track(app, attemptsLeft: attemptsLeft - 1)
             }
         } else {
-            NSLog("my-wm: could not observe %@", app.localizedName ?? "pid \(pid)")
+            NSLog("checkwm: could not observe %@", app.localizedName ?? "pid \(pid)")
         }
     }
 

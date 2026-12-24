@@ -5,7 +5,7 @@ import WMCore
 /// Registers system-wide hotkeys and runs an action when one is pressed.
 /// Keep one instance alive for the whole life of the app.
 final class Hotkeys {
-    private static let signature: OSType = 0x6D79_776D  // "mywm"
+    private static let signature: OSType = 0x6368_776D  // "chwm"
     private var actions: [UInt32: () -> Void] = [:]
     private var references: [EventHotKeyRef] = []
     private var nextID: UInt32 = 1
@@ -28,7 +28,7 @@ final class Hotkeys {
             1, &eventType, context, nil
         )
         if status != noErr {
-            NSLog("my-wm: could not install the hotkey handler (error %d)", status)
+            NSLog("checkwm: could not install the hotkey handler (error %d)", status)
         }
     }
 

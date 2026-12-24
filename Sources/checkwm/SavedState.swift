@@ -2,7 +2,7 @@ import AppKit
 import CryptoKit
 import WMCore
 
-/// The arrangement of windows, kept in a file so it survives restarting my-wm.
+/// The arrangement of windows, kept in a file so it survives restarting checkwm.
 struct SavedState: Codable {
     struct Window: Codable {
         var traits: WindowTraits
@@ -15,7 +15,7 @@ struct SavedState: Codable {
 
     private static let file = FileManager.default
         .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        .appendingPathComponent("my-wm/state.json")
+        .appendingPathComponent("checkwm/state.json")
 
     /// Returns nil if nothing usable was saved, for example after the Mac restarted.
     static func load() -> SavedState? {
@@ -25,7 +25,7 @@ struct SavedState: Codable {
             state.windows.removeAll { !$0.isAppStillRunning }
             return state.windows.isEmpty ? nil : state
         } catch {
-            NSLog("my-wm: ignoring unreadable saved state: %@", "\(error)")
+            NSLog("checkwm: ignoring unreadable saved state: %@", "\(error)")
             return nil
         }
     }
@@ -37,7 +37,7 @@ struct SavedState: Codable {
             )
             try JSONEncoder().encode(self).write(to: Self.file, options: .atomic)
         } catch {
-            NSLog("my-wm: could not save state: %@", "\(error)")
+            NSLog("checkwm: could not save state: %@", "\(error)")
         }
     }
 }

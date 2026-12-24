@@ -31,7 +31,7 @@ final class WindowManager {
     func start() {
         tracker.onEvent = { [weak self] event, window in
             // App names only: window titles can be private and shouldn't go in the system log.
-            NSLog("my-wm: %@ #%d %@%@", "\(event)", window.id, window.appName,
+            NSLog("checkwm: %@ #%d %@%@", "\(event)", window.id, window.appName,
                   window.isVisible ? "" : " (not visible)")
             self?.handle(event, window.window)
         }
@@ -83,7 +83,7 @@ final class WindowManager {
         SavedState(active: state.active, windows: windows + unclaimed).save()
     }
 
-    /// Saves once things have been quiet for a moment, in case my-wm crashes later.
+    /// Saves once things have been quiet for a moment, in case checkwm crashes later.
     private func scheduleSave() {
         pendingSave?.cancel()
         let work = DispatchWorkItem { [weak self] in self?.save() }
@@ -91,7 +91,7 @@ final class WindowManager {
         DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: work)
     }
 
-    /// Moves windows that my-wm knew before it restarted back to their old places.
+    /// Moves windows that checkwm knew before it restarted back to their old places.
     private func claimSavedPlaces(for windows: [AXWindow]) {
         guard !unclaimed.isEmpty else { return }
         let candidates = windows.compactMap { window in window.traits.map { (window: window, traits: $0) } }
@@ -107,7 +107,7 @@ final class WindowManager {
         }
         let claimed = Set(pairs.map(\.saved))
         unclaimed = unclaimed.indices.filter { !claimed.contains($0) }.map { unclaimed[$0] }
-        NSLog("my-wm: put %d window(s) back, %d not found", pairs.count, unclaimed.count)
+        NSLog("checkwm: put %d window(s) back, %d not found", pairs.count, unclaimed.count)
     }
 
     // MARK: - Commands
@@ -139,7 +139,7 @@ final class WindowManager {
         let pid = app.processIdentifier
         awaitingWindowFrom = pid
         guard AppLauncher.requestNewWindow(in: app) else {
-            NSLog("my-wm: %@ has no Cmd+N menu item", app.localizedName ?? "the app")
+            NSLog("checkwm: %@ has no Cmd+N menu item", app.localizedName ?? "the app")
             awaitingWindowFrom = nil
             AppLauncher.launch(url)
             return
@@ -152,7 +152,7 @@ final class WindowManager {
     /// Moves a tiled window along the row. Anything else snaps to half of the screen.
     func moveFocusedWindow(to direction: Direction) {
         guard let window = AXWindow.focused() else {
-            NSLog("my-wm: no focused window (or no Accessibility permission)")
+            NSLog("checkwm: no focused window (or no Accessibility permission)")
             return
         }
         guard window != state.activeFullscreen else { return }
@@ -297,7 +297,7 @@ final class WindowManager {
     }
 
     /// Focuses a window and brings the cursor along. Only for focus changes made by
-    /// my-wm: after a click, the cursor is already where the user wants it.
+    /// checkwm: after a click, the cursor is already where the user wants it.
     private func focus(_ window: AXWindow) {
         window.focus()
         centerCursor(on: window)
@@ -381,7 +381,7 @@ final class WindowManager {
                 guard let width = window.frame?.width, width > target.width + 12,
                       width > self.minWidths[window] ?? 0
                 else { continue }
-                NSLog("my-wm: learned a minimum width of %.0f", width)
+                NSLog("checkwm: learned a minimum width of %.0f", width)
                 self.minWidths[window] = width
                 learned = true
             }
@@ -393,7 +393,7 @@ final class WindowManager {
         guard let current = window.frame, !isClose(current, target) else { return }
         window.setFrame(target)
         if let actual = window.frame, !isClose(actual, target) {
-            NSLog("my-wm: asked for %@, got %@", NSStringFromRect(target), NSStringFromRect(actual))
+            NSLog("checkwm: asked for %@, got %@", NSStringFromRect(target), NSStringFromRect(actual))
         }
     }
 
@@ -408,7 +408,7 @@ final class WindowManager {
         if framesBeforeParking[window] == nil { framesBeforeParking[window] = frame }
         window.setPosition(corner)
         if let actual = window.frame, abs(actual.minX - corner.x) > 1 {
-            NSLog("my-wm: parked at %@ instead of %@",
+            NSLog("checkwm: parked at %@ instead of %@",
                   NSStringFromPoint(actual.origin), NSStringFromPoint(corner))
         }
     }
