@@ -1,0 +1,313 @@
+import AppKit
+import WMCore
+
+/// Connects window events and user commands to the layout logic and the real windows.
+final class WindowManager {
+    /// Called with the new number whenever the active workspace changes.
+    var onWorkspaceChange: ((Int) -> Void)?
+
+    private let tracker = WindowTracker()
+    private var state = WorkspaceState<AXWindow>()
+
+    /// Widths that apps refused to go below.
+    private var minWidths: [AXWindow: CGFloat] = [:]
+    /// Where parked windows were before being moved out of view.
+    private var framesBeforeParking: [AXWindow: CGRect] = [:]
+
+    private var isLayoutScheduled = false
+    private var layoutCount = 0
+    /// Until this time, focus landing in another workspace is macOS's doing, not the user's.
+    private var ignoreFocusElsewhereUntil = Date.distantPast
+
+    /// Call once Accessibility permission has been granted.
+    func start() {
+        tracker.onEvent = { [weak self] event, window in
+            // App names only: window titles can be private and shouldn't go in the system log.
+            NSLog("my-wm: %@ #%d %@%@", "\(event)", window.id, window.appName,
+                  window.isVisible ? "" : " (not visible)")
+            self?.handle(event, window.window)
+        }
+        tracker.onScreenContentsChange = { [weak self] in self?.scheduleLayout() }
+        tracker.start()
+
+        // The usable area changes when a display, the Dock or the menu bar does.
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
+        ) { [weak self] _ in self?.scheduleLayout() }
+        // The user switched desktops, or entered or left native full screen.
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in self?.scheduleLayout() }
+    }
+
+    /// Puts parked windows back where they were. Call before quitting.
+    func restoreParkedWindows() {
+        for (window, frame) in framesBeforeParking { window.setFrame(frame) }
+        framesBeforeParking = [:]
+    }
+
+    // MARK: - Commands
+
+    /// Moves a tiled window along the row. Anything else snaps to half of the screen.
+    func moveFocusedWindow(to direction: Direction) {
+        guard let window = AXWindow.focused() else {
+            NSLog("my-wm: no focused window (or no Accessibility permission)")
+            return
+        }
+        guard window != state.activeFullscreen else { return }
+        let isTiled = state.activeRow.contains(window)
+        if isTiled, direction == .left || direction == .right {
+            state.move(window, toward: direction, among: tracker.visibleWindows())
+            layOut()  // Right away, so the cursor goes to the window's new position.
+        } else if let area = usableArea() {
+            place(window, at: half(of: area, toward: direction))
+        }
+        centerCursor(on: window)
+    }
+
+    func focusNeighbor(toward direction: Direction) {
+        guard let window = AXWindow.focused() else { return }
+        guard let next = state.neighbor(of: window, toward: direction, among: tracker.visibleWindows())
+        else { return }
+        if state.activeFullscreen != nil {
+            // The neighbor is parked, so bring it back before moving the cursor to it.
+            state.noteFocus(next)
+            layOut()
+        }
+        focus(next)
+    }
+
+    /// Takes the focused window out of the row, or puts it back.
+    func toggleFloating() {
+        guard let window = AXWindow.focused() else { return }
+        state.toggleFloating(window)
+        scheduleLayout()
+    }
+
+    /// Fills the usable screen with the focused window and hides the rest of the workspace.
+    func toggleFullscreen() {
+        guard let window = AXWindow.focused(), state.workspace(of: window) == state.active else { return }
+        if state.isFloating(window), state.activeFullscreen != window {
+            // Tiled windows get their place from the row, but a floating one must be remembered.
+            framesBeforeParking[window] = window.frame
+        }
+        state.toggleFullscreen(window)
+        scheduleLayout()
+    }
+
+    func closeFocusedWindow() {
+        AXWindow.focused()?.close()
+    }
+
+    func switchToWorkspace(_ number: Int) {
+        guard number != state.active else { return }
+        state.activate(number)
+        onWorkspaceChange?(number)
+        ignoreFocusElsewhere()
+        layOut()
+        focusActiveWorkspace()
+    }
+
+    /// Sends the focused window away and stays on the current workspace, like i3.
+    func sendFocusedWindow(toWorkspace number: Int) {
+        guard number != state.active, let window = AXWindow.focused(),
+              state.workspace(of: window) == state.active
+        else { return }
+        state.send(window, to: number)
+        ignoreFocusElsewhere()
+        layOut()
+        focusActiveWorkspace()
+    }
+
+    func gatherAllWindows() {
+        state.gatherAll()
+        scheduleLayout()
+    }
+
+    // MARK: - Events
+
+    private func handle(_ event: WindowTracker.Event, _ window: AXWindow) {
+        switch event {
+        case .focused:
+            handleFocus(window)
+            return  // Focus alone doesn't change the layout.
+        case .opened:
+            state.add(window)
+            // Some apps set their own size just after opening, so check again.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+                self?.scheduleLayout()
+            }
+        case .closed:
+            if window == state.activeFocus { passFocusOn(from: window) }
+            state.remove(window)
+            minWidths[window] = nil
+            framesBeforeParking[window] = nil
+            ignoreFocusElsewhere()
+        case .minimized, .hidden:
+            ignoreFocusElsewhere()  // The window keeps its place in the row for later.
+        case .restored, .shown:
+            break
+        }
+        scheduleLayout()
+    }
+
+    private func handleFocus(_ window: AXWindow) {
+        if state.workspace(of: window) == state.active {
+            let wasFullscreen = state.activeFullscreen != nil
+            state.noteFocus(window)
+            if wasFullscreen, state.activeFullscreen == nil { scheduleLayout() }
+            return
+        }
+        // The user may have picked this window with Cmd-Tab, or macOS may have chosen it
+        // because another one closed. Wait briefly, as the close can be reported second.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+            guard let self, AXWindow.focused() == window,
+                  let home = self.state.workspace(of: window), home != self.state.active
+            else { return }
+            if Date() < self.ignoreFocusElsewhereUntil {
+                self.focusActiveWorkspace()
+            } else {
+                self.state.noteFocus(window)
+                self.switchToWorkspace(home)
+            }
+        }
+    }
+
+    /// Chooses the window to focus after `window` closes, unless macOS picks one itself.
+    /// It doesn't when an app's last window closes: the app stays in front with no window.
+    private func passFocusOn(from window: AXWindow) {
+        let visible = tracker.visibleWindows()
+        if let next = state.neighbor(of: window, toward: .left, among: visible)
+            ?? state.neighbor(of: window, toward: .right, among: visible) {
+            state.noteFocus(next)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+            if AXWindow.focused() == nil { self?.focusActiveWorkspace() }
+        }
+    }
+
+    private func ignoreFocusElsewhere() {
+        ignoreFocusElsewhereUntil = Date() + 0.5
+    }
+
+    /// Focuses a window and brings the cursor along. Only for focus changes made by
+    /// my-wm: after a click, the cursor is already where the user wants it.
+    private func focus(_ window: AXWindow) {
+        window.focus()
+        centerCursor(on: window)
+    }
+
+    private func centerCursor(on window: AXWindow) {
+        guard let frame = window.frame else { return }
+        CGWarpMouseCursorPosition(CGPoint(x: frame.midX, y: frame.midY))
+        // Without this, macOS ignores mouse movement for a moment after the jump.
+        CGAssociateMouseAndMouseCursorPosition(1)
+    }
+
+    private func focusActiveWorkspace() {
+        let visible = tracker.visibleWindows()
+        if let last = state.activeFocus, visible.contains(last) {
+            focus(last)
+        } else if let next = state.activeRow.first(where: visible.contains)
+            ?? visible.first(where: { state.workspace(of: $0) == state.active }) {
+            focus(next)
+        } else {
+            // Nothing here: take focus ourselves so typing doesn't reach a parked window.
+            NSApp.activate(ignoringOtherApps: true)
+        }
+    }
+
+    // MARK: - Layout
+
+    /// Lays out once after the current burst of events, not once per event.
+    private func scheduleLayout() {
+        guard !isLayoutScheduled else { return }
+        isLayoutScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.isLayoutScheduled = false
+            self.layOut()
+        }
+    }
+
+    private func layOut() {
+        guard let area = usableArea() else { return }
+        layoutCount += 1
+        let visible = tracker.visibleWindows()
+
+        let fullscreen = state.activeFullscreen.flatMap { visible.contains($0) ? $0 : nil }
+        if let fullscreen { place(fullscreen, at: area) }
+
+        let tiled = fullscreen == nil ? state.activeRow.filter(visible.contains) : []
+        let frames = columns(minWidths: tiled.map { minWidths[$0] ?? 0 }, in: area)
+        for (window, frame) in zip(tiled, frames) {
+            place(window, at: frame)
+            framesBeforeParking[window] = nil
+        }
+        for window in visible where window != fullscreen {
+            if fullscreen != nil || state.workspace(of: window) != state.active {
+                park(window)
+            } else if state.isFloating(window), let frame = framesBeforeParking.removeValue(forKey: window) {
+                place(window, at: frame)
+            }
+        }
+        learnMinWidths(from: Array(zip(tiled, frames)))
+    }
+
+    /// Checks shortly after a layout for windows that refused to shrink, then makes room for them.
+    private func learnMinWidths(from placed: [(AXWindow, CGRect)]) {
+        let count = layoutCount
+        // Some apps resize a moment late, so reading the width right away could mislead us.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+            guard let self, self.layoutCount == count else { return }  // A newer layout will check.
+            var learned = false
+            for (window, target) in placed {
+                // Terminals round to whole character cells, so ignore less than about one cell.
+                guard let width = window.frame?.width, width > target.width + 12,
+                      width > self.minWidths[window] ?? 0
+                else { continue }
+                NSLog("my-wm: learned a minimum width of %.0f", width)
+                self.minWidths[window] = width
+                learned = true
+            }
+            if learned { self.layOut() }
+        }
+    }
+
+    private func place(_ window: AXWindow, at target: CGRect) {
+        guard let current = window.frame, !isClose(current, target) else { return }
+        window.setFrame(target)
+        if let actual = window.frame, !isClose(actual, target) {
+            NSLog("my-wm: asked for %@, got %@", NSStringFromRect(target), NSStringFromRect(actual))
+        }
+    }
+
+    /// Hides a window by moving it to the bottom-right corner, leaving about a point visible.
+    /// macOS keeps the title bar above the Dock, so only the horizontal position is exact.
+    /// macOS has no public way to hide a single window without minimizing it.
+    private func park(_ window: AXWindow) {
+        guard let display = NSScreen.screens.first?.frame, let frame = window.frame else { return }
+        let corner = CGPoint(x: display.width - 1, y: display.height - 1)
+        guard abs(frame.minX - corner.x) > 1 else { return }
+
+        if framesBeforeParking[window] == nil { framesBeforeParking[window] = frame }
+        window.setPosition(corner)
+        if let actual = window.frame, abs(actual.minX - corner.x) > 1 {
+            NSLog("my-wm: parked at %@ instead of %@",
+                  NSStringFromPoint(actual.origin), NSStringFromPoint(corner))
+        }
+    }
+
+    /// Apps often round their size by a point, which isn't worth correcting.
+    private func isClose(_ a: CGRect, _ b: CGRect) -> Bool {
+        abs(a.minX - b.minX) <= 1 && abs(a.minY - b.minY) <= 1
+            && abs(a.width - b.width) <= 1 && abs(a.height - b.height) <= 1
+    }
+
+    /// The primary display minus the menu bar and Dock, in Accessibility coordinates.
+    private func usableArea() -> CGRect? {
+        // screens[0] is the primary display. NSScreen.main is the one with keyboard focus.
+        guard let primary = NSScreen.screens.first else { return nil }
+        return flipVertically(primary.visibleFrame, primaryDisplayHeight: primary.frame.height)
+    }
+}
