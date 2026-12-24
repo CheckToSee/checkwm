@@ -114,6 +114,18 @@ check(state.activeRow == [1, 4] && state.activeFocus == nil, "closing forgets th
 state.gatherAll()
 check(Set(state.activeRow) == [1, 2, 4] && state.allWindows.count == 3, "gather brings every window here once")
 
+// Occupied workspaces
+var busy = WorkspaceState<Int>()
+check(busy.occupied.isEmpty, "no windows, nothing occupied")
+for window in 1...3 { busy.add(window) }
+busy.send(1, to: 7)
+busy.toggleFloating(2)
+busy.send(2, to: 4)
+check(busy.occupied == [1, 4, 7], "tiled and floating windows both count as occupied")
+busy.remove(1)
+busy.activate(9)
+check(busy.occupied == [1, 4], "empty workspaces don't count, even the active one")
+
 // Fullscreen
 var full = WorkspaceState<Int>()
 for window in 1...3 { full.add(window) }

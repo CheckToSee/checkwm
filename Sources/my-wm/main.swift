@@ -28,10 +28,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         )
 
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        item.button?.title = "WM 1"
+        item.button?.image = workspaceIndicator(active: 1, occupied: [])
         item.menu = menu
         statusItem = item
-        windowManager.onWorkspaceChange = { [weak item] in item?.button?.title = "WM \($0)" }
+        windowManager.onWorkspacesChange = { [weak item] active, occupied in
+            item?.button?.image = workspaceIndicator(active: active, occupied: occupied)
+        }
         quitCleanlyOnTerminationSignal()
 
         requestAccessibilityPermission()

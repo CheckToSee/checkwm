@@ -3,8 +3,9 @@ import WMCore
 
 /// Connects window events and user commands to the layout logic and the real windows.
 final class WindowManager {
-    /// Called with the new number whenever the active workspace changes.
-    var onWorkspaceChange: ((Int) -> Void)?
+    /// Called with the active workspace and those that have windows, when either changes.
+    var onWorkspacesChange: ((_ active: Int, _ occupied: [Int]) -> Void)?
+    private var reported: (active: Int, occupied: [Int]) = (0, [])
 
     private let tracker = WindowTracker()
     private var state = WorkspaceState<AXWindow>()
@@ -102,7 +103,6 @@ final class WindowManager {
     func switchToWorkspace(_ number: Int) {
         guard number != state.active else { return }
         state.activate(number)
-        onWorkspaceChange?(number)
         ignoreFocusElsewhere()
         layOut()
         focusActiveWorkspace()
@@ -234,6 +234,7 @@ final class WindowManager {
         guard let area = usableArea() else { return }
         layoutCount += 1
         let visible = tracker.visibleWindows()
+        reportWorkspaces()
 
         let fullscreen = state.activeFullscreen.flatMap { visible.contains($0) ? $0 : nil }
         if let fullscreen { place(fullscreen, at: area) }
@@ -252,6 +253,13 @@ final class WindowManager {
             }
         }
         learnMinWidths(from: Array(zip(tiled, frames)))
+    }
+
+    private func reportWorkspaces() {
+        let current = (active: state.active, occupied: state.occupied)
+        guard current != reported else { return }
+        reported = current
+        onWorkspacesChange?(current.active, current.occupied)
     }
 
     /// Checks shortly after a layout for windows that refused to shrink, then makes room for them.

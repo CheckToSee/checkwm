@@ -13,6 +13,12 @@ public struct WorkspaceState<Window: Hashable> {
         rows.keys.sorted().flatMap { rows[$0]!.windows } + floating.keys
     }
 
+    /// The workspaces that have any windows, in order.
+    public var occupied: [Int] {
+        let tiled = rows.filter { !$0.value.windows.isEmpty }.map(\.key)
+        return Set(tiled + floating.values).sorted()
+    }
+
     /// The tiled windows of the active workspace, left to right.
     public var activeRow: [Window] { rows[active]?.windows ?? [] }
 
