@@ -4,6 +4,10 @@ A tiling window manager for macOS, inspired by i3. Windows are laid out in a row
 stacked, resized, floated or made fullscreen. There are nine workspaces, and each display shows
 its own.
 
+
+https://github.com/user-attachments/assets/6583a76a-a3fb-45df-a3c5-fd13fd769ca2
+
+
 ## Install
 
 Needs macOS 14+ and Swift 5.10+ (Xcode or the Command Line Tools).
