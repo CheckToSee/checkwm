@@ -4,6 +4,8 @@ A small tiling window manager for macOS. It arranges your windows side by side, 
 workspaces, and is driven from the keyboard.
 
 - Windows tile automatically in a row, and can be stacked and resized
+- Any window can float above the others or fill the screen
+- Optional gaps between windows and around the screen edges
 - Nine workspaces, shown as numbered boxes in the menu bar
 - Multiple displays, each showing its own workspace
 - Shortcuts you can change in a plain text config file
@@ -84,6 +86,9 @@ displays are lightly shaded. Click the boxes to open the menu, where you can:
 The config file is `~/.config/checkwm/config`. checkwm creates it with every default listed and
 commented out, so you only need to add or uncomment what you want to change. Choose **Edit Config**
 from the menu to open it, then **Reload Config** to apply your changes.
+
+Updating checkwm doesn't change your config file. New settings and shortcuts use their defaults
+until you add them yourself.
 
 ```
 # Apps to open, by name or full path. "default" is your default browser.
