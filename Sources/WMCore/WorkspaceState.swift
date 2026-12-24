@@ -1,9 +1,17 @@
+import CoreGraphics
+import Foundation
+
 /// Everything `WorkspaceState` knows about one window, apart from its order in the row.
 public struct Placement: Codable, Equatable {
     public var workspace: Int
     public var isFloating: Bool
     public var isFocused: Bool
     public var isFullscreen: Bool
+    // Only for tiled windows, and missing from files saved before windows could be stacked.
+    /// Windows with the same column ID are stacked.
+    public var column: UUID?
+    public var columnWidth: CGFloat?
+    public var height: CGFloat?
 }
 
 /// Which workspace each display shows, for saving.
@@ -52,7 +60,7 @@ public struct WorkspaceState<Window: Hashable> {
     /// The window that last had focus in the active workspace.
     public var activeFocus: Window? { focused[active] }
 
-    /// The tiled windows of a workspace, left to right.
+    /// The tiled windows of a workspace, left to right and then top to bottom.
     public func row(_ workspace: Int) -> [Window] { rows[workspace]?.windows ?? [] }
 
     /// The window filling a workspace, if any. The others there should be hidden.
@@ -169,6 +177,7 @@ public struct WorkspaceState<Window: Hashable> {
     public mutating func noteFocus(_ window: Window) {
         guard let home = workspace(of: window) else { return }
         focused[home] = window
+        rows[home]?.noteFocus(window)
         if fullscreen[home] != window { fullscreen[home] = nil }
         if let display = display(showing: home) { focusedDisplay = display }
     }
@@ -205,9 +214,12 @@ public struct WorkspaceState<Window: Hashable> {
 
     public func placement(of window: Window) -> Placement? {
         guard let home = workspace(of: window) else { return nil }
+        let column = rows[home]?.column(of: window)
         return Placement(
             workspace: home, isFloating: isFloating(window),
-            isFocused: focused[home] == window, isFullscreen: fullscreen[home] == window
+            isFocused: focused[home] == window, isFullscreen: fullscreen[home] == window,
+            column: column?.id, columnWidth: column?.width,
+            height: column?.tiles.first { $0.window == window }?.height
         )
     }
 
@@ -218,9 +230,15 @@ public struct WorkspaceState<Window: Hashable> {
         if placement.isFloating {
             floating[window] = home
         } else {
-            rows[home, default: TilingRow()].insert(window, after: nil)
+            rows[home, default: TilingRow()].restore(
+                window, column: placement.column ?? UUID(), width: placement.columnWidth ?? 1,
+                height: placement.height ?? 1
+            )
         }
-        if placement.isFocused { focused[home] = window }
+        if placement.isFocused {
+            focused[home] = window
+            rows[home]?.noteFocus(window)
+        }
         if placement.isFullscreen { fullscreen[home] = window }
     }
 
@@ -237,9 +255,43 @@ public struct WorkspaceState<Window: Hashable> {
         return rows[home]?.neighbor(of: window, toward: direction, among: visible)
     }
 
-    public mutating func move(_ window: Window, toward direction: Direction, among visible: Set<Window>) {
+    /// The window to focus when arriving in a workspace from another display.
+    public func entry(
+        into workspace: Int, movingToward direction: Direction, among visible: Set<Window>
+    ) -> Window? {
+        rows[workspace]?.entry(movingToward: direction, among: visible)
+    }
+
+    /// Returns false if the window has nowhere to go within its workspace.
+    @discardableResult
+    public mutating func move(_ window: Window, toward direction: Direction, among visible: Set<Window>) -> Bool {
+        guard let home = workspace(of: window) else { return false }
+        return rows[home]?.move(window, toward: direction, among: visible) ?? false
+    }
+
+    public mutating func toggleStacked(_ window: Window, among visible: Set<Window>) {
         guard let home = workspace(of: window) else { return }
-        rows[home]?.move(window, toward: direction, among: visible)
+        rows[home]?.toggleStacked(window, among: visible)
+    }
+
+    public mutating func resize(
+        _ window: Window, _ change: Resize, in area: CGRect, among visible: Set<Window>,
+        minSizes: [Window: CGSize] = [:]
+    ) {
+        guard let home = workspace(of: window) else { return }
+        rows[home]?.resize(window, change, in: area, among: visible, minSizes: minSizes)
+    }
+
+    /// Undoes all resizing in a workspace.
+    public mutating func balance(_ workspace: Int) {
+        rows[workspace]?.balance()
+    }
+
+    /// Where the tiled windows of a workspace go when it's shown in `area`.
+    public func frames(
+        of workspace: Int, in area: CGRect, among visible: Set<Window>, minSizes: [Window: CGSize] = [:]
+    ) -> [(window: Window, frame: CGRect)] {
+        rows[workspace]?.frames(in: area, among: visible, minSizes: minSizes) ?? []
     }
 
     /// Moves a tiled window to another display's workspace, entering from the side it came

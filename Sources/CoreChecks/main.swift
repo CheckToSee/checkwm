@@ -87,6 +87,72 @@ row.remove(3)
 row.remove(99)
 check(row.windows == [2, 1, 4], "remove closes the gap")
 
+// Stacks
+var stacks = TilingRow<Int>()
+for window in 1...3 { stacks.insert(window, after: nil) }
+func shape(_ row: TilingRow<Int>, _ visible: Set<Int> = everyone) -> [[Int]] {
+    // Windows with the same left edge are in the same column.
+    var columns: [[Int]] = []
+    var edge: CGFloat?
+    for (window, frame) in row.frames(in: screen, among: visible) {
+        if frame.minX == edge { columns[columns.count - 1].append(window) } else { columns.append([window]) }
+        edge = frame.minX
+    }
+    return columns
+}
+stacks.toggleStacked(1, among: everyone)
+check(shape(stacks) == [[1], [2], [3]], "the first column has nothing to stack onto")
+stacks.toggleStacked(2, among: everyone)
+check(shape(stacks) == [[1, 2], [3]], "stacking joins the column on the left")
+check(stacks.frames(in: screen, among: everyone).map(\.frame) == [
+    CGRect(x: 0, y: 25, width: 720, height: 414), CGRect(x: 0, y: 439, width: 720, height: 415),
+    CGRect(x: 720, y: 25, width: 720, height: 829),
+], "a stack shares its column's height")
+check(stacks.neighbor(of: 1, toward: .down, among: everyone) == 2 && stacks.neighbor(of: 2, toward: .up, among: everyone) == 1,
+      "up and down go through the stack")
+check(stacks.neighbor(of: 2, toward: .down, among: everyone) == nil && stacks.neighbor(of: 3, toward: .up, among: everyone) == nil,
+      "and stop at its ends")
+check(stacks.neighbor(of: 3, toward: .left, among: everyone) == 2, "going sideways returns to the window last used")
+check(shape(stacks, [1, 3]) == [[1], [3]] && stacks.frames(in: screen, among: [1, 3])[0].frame.height == 829,
+      "a minimized window leaves its space to the stack")
+check(stacks.move(2, toward: .up, among: everyone) && shape(stacks) == [[2, 1], [3]], "move up swaps within the stack")
+check(!stacks.move(2, toward: .up, among: everyone), "the top window can't move up")
+stacks.insert(4, after: 2)
+check(shape(stacks) == [[2, 1], [4], [3]], "new windows still get their own column")
+check(stacks.move(1, toward: .right, among: everyone) && shape(stacks) == [[2], [1], [4], [3]], "moving sideways leaves the stack")
+stacks.toggleStacked(1, among: everyone)
+stacks.toggleStacked(1, among: everyone)
+check(shape(stacks) == [[2], [1], [4], [3]], "stacking twice goes back")
+
+// Resizing
+var sizes = TilingRow<Int>()
+for window in 1...3 { sizes.insert(window, after: nil) }
+let wide = CGRect(x: 0, y: 0, width: 1200, height: 800)
+func currentWidths(_ mins: [Int: CGSize] = [:]) -> [CGFloat] {
+    sizes.frames(in: wide, among: everyone, minSizes: mins).map { $0.frame.width.rounded() }
+}
+sizes.resize(1, .wider, in: wide, among: everyone)
+check(currentWidths() == [460, 370, 370], "wider takes the space evenly from the others")
+sizes.resize(1, .narrower, in: wide, among: everyone)
+check(currentWidths() == [400, 400, 400], "narrower undoes wider")
+let stubborn = [2: CGSize(width: 380, height: 0), 1: CGSize(width: 390, height: 0)]
+for _ in 0..<20 { sizes.resize(1, .wider, in: wide, among: everyone, minSizes: stubborn) }
+check(currentWidths(stubborn) == [720, 380, 100], "growing stops when the others are at their minimum")
+sizes.resize(1, .narrower, in: wide, among: everyone, minSizes: stubborn)
+check(currentWidths(stubborn)[0] == 660, "and the first step back takes effect")
+for _ in 0..<20 { sizes.resize(1, .narrower, in: wide, among: everyone, minSizes: stubborn) }
+check(currentWidths(stubborn)[0] == 390, "shrinking stops at the window's own minimum")
+sizes.balance()
+check(currentWidths() == [400, 400, 400], "balance makes columns equal")
+sizes.toggleStacked(2, among: everyone)
+sizes.resize(2, .taller, in: wide, among: everyone)
+check(sizes.frames(in: wide, among: everyone).map { $0.frame.height.rounded() } == [360, 440, 800], "taller changes only the stack")
+sizes.resize(3, .taller, in: wide, among: everyone)
+check(sizes.frames(in: wide, among: everyone).map { $0.frame.height.rounded() } == [360, 440, 800], "a window alone in its column can't get taller")
+for _ in 0..<3 { sizes.resize(3, .wider, in: wide, among: everyone) }
+sizes.insert(4, after: 3)
+check(currentWidths().last == 400, "a new column gets an average width")
+
 // Workspaces
 var state = WorkspaceState<Int>()
 for window in 1...3 {
@@ -140,6 +206,39 @@ check(after.row(after.active) == before.row(before.active) && after.occupied == 
 check([1, 2, 3, 4].allSatisfy { after.placement(of: $0) == before.placement(of: $0) },
       "restoring keeps floating, focus and fullscreen")
 
+var arranged = WorkspaceState<Int>()
+for window in 1...4 { arranged.add(window) }
+arranged.toggleStacked(2, among: everyone)
+arranged.resize(2, .taller, in: wide, among: everyone)
+arranged.resize(4, .wider, in: wide, among: everyone)
+func save(_ state: WorkspaceState<Int>) -> [(Int, Placement)] {
+    state.allWindows.map { window in
+        let data = try! JSONEncoder().encode(state.placement(of: window)!)
+        return (window, try! JSONDecoder().decode(Placement.self, from: data))
+    }
+}
+var rearranged = WorkspaceState<Int>()
+for window in [3, 1, 4, 2] { rearranged.add(window) }
+for (window, placement) in save(arranged) { rearranged.restore(window, to: placement) }
+func sameFrames(_ a: WorkspaceState<Int>, _ b: WorkspaceState<Int>) -> Bool {
+    (1...9).allSatisfy { workspace in
+        let all = Set(a.allWindows)
+        let first = a.frames(of: workspace, in: wide, among: all), second = b.frames(of: workspace, in: wide, among: all)
+        return first.map(\.window) == second.map(\.window) && zip(first, second).allSatisfy {
+            abs($0.frame.minX - $1.frame.minX) <= 1 && abs($0.frame.minY - $1.frame.minY) <= 1
+                && abs($0.frame.width - $1.frame.width) <= 1 && abs($0.frame.height - $1.frame.height) <= 1
+        }
+    }
+}
+check(sameFrames(arranged, rearranged), "stacks and sizes survive a restart")
+let old = #"{"workspace":3,"isFloating":false,"isFocused":true,"isFullscreen":false}"#
+if let placement = try? JSONDecoder().decode(Placement.self, from: Data(old.utf8)) {
+    rearranged.restore(1, to: placement)
+    check(rearranged.row(3) == [1], "files saved by the previous version still work")
+} else {
+    check(false, "files saved by the previous version still work")
+}
+
 // Recognizing windows after a restart
 func traits(_ pid: Int32, _ title: String, x: CGFloat = 0, width: CGFloat = 500, started: Double? = 100) -> WindowTraits {
     WindowTraits(pid: pid, appStarted: started, titleHash: title,
@@ -165,12 +264,15 @@ func ctrlAlt(_ key: String, shift: Bool = false) -> KeyCombo {
     KeyCombo(key: key, modifiers: shift ? [.ctrl, .alt, .shift] : [.ctrl, .alt])
 }
 let standard = Config("")
-check(standard.problems.isEmpty && standard.bindings.count == 36, "the defaults are valid")
+check(standard.problems.isEmpty && standard.bindings.count == 42, "the defaults are valid")
 check(standard.bindings[ctrlAlt("h")] == .focus(.left) && standard.bindings[ctrlAlt("h", shift: true)] == .move(.left),
       "default focus and move")
 check(standard.bindings[ctrlAlt("9", shift: true)] == .sendToWorkspace(9), "default workspace shortcuts")
 check(standard.bindings[ctrlAlt("return")] == .openTerminal && standard.bindings[ctrlAlt("b")] == .openBrowser
       && standard.bindings[ctrlAlt("e")] == .openFiles, "default app shortcuts")
+check(standard.bindings[ctrlAlt("equal")] == .resize(.wider) && standard.bindings[ctrlAlt("minus", shift: true)] == .resize(.shorter)
+      && standard.bindings[ctrlAlt("s")] == .stack && standard.bindings[ctrlAlt("0")] == .balance, "default stack and resize shortcuts")
+check(Config("bind ctrl+alt+x resize sideways").problems.count == 1, "an unknown way to resize is reported")
 check(Config(Config.template).bindings == standard.bindings && Config(Config.template).problems.isEmpty,
       "the untouched template changes nothing")
 let custom = Config("""
@@ -198,7 +300,7 @@ let broken = Config("""
     bind ctrl+alt+z float
     """)
 check(broken.problems.count == 9 && broken.problems[0].hasPrefix("Line 1:"), "bad lines are reported with their number")
-check(broken.bindings[ctrlAlt("z")] == .float && broken.bindings.count == 37, "good lines still apply")
+check(broken.bindings[ctrlAlt("z")] == .float && broken.bindings.count == 43, "good lines still apply")
 
 // Fullscreen
 var full = WorkspaceState<Int>()
@@ -356,13 +458,14 @@ reloaded.restoreDisplays(damaged)
 check(reloaded.displayState == multi.displayState, "a damaged save is ignored")
 
 // Random actions: whatever happens, no window may be lost and no workspace shown twice.
-var broke: String?
-runs: for seed in 0..<300 {
+// Each run depends only on its seed, so they can share the processor cores.
+func randomRun(seed: Int) -> String? {
+    var broke: String?
     var random = SeededGenerator(state: UInt64(seed))
     var state = WorkspaceState<Int>()
     var open: Set<Int> = []
     for step in 0..<200 {
-        let action = Int.random(in: 0..<12, using: &random)
+        let action = Int.random(in: 0..<16, using: &random)
         let number = Int.random(in: 1...9, using: &random)
         let direction = [Direction.left, .right, .up, .down].randomElement(using: &random)!
         let window = open.sorted().randomElement(using: &random)
@@ -383,6 +486,11 @@ runs: for seed in 0..<300 {
         case (9, let window?): state.move(window, toward: direction, ontoDisplay: state.displays.randomElement(using: &random)!)
         case (10, let window?): state.move(window, toward: direction, among: open)
         case (11, _) where number == 1: state.gatherAll()
+        case (12, let window?), (13, let window?): state.toggleStacked(window, among: open)
+        case (14, let window?):
+            let change = [Resize.wider, .narrower, .taller, .shorter].randomElement(using: &random)!
+            state.resize(window, change, in: wide, among: open)
+        case (15, _) where number <= 2: state.balance(state.active)
         default: break
         }
         let shown = state.displays.compactMap(state.workspace(on:))
@@ -393,12 +501,32 @@ runs: for seed in 0..<300 {
         for workspace in 1...9 {
             if let full = state.fullscreenWindow(in: workspace), state.workspace(of: full) != workspace { broke = "fullscreen" }
         }
+        // Tiles cover the whole area without overlapping, unless there are too many to fit.
+        let frames = state.frames(of: state.active, in: wide, among: open).map(\.frame)
+        if Set(frames.map(\.minX)).count <= 12, frames.allSatisfy({ $0.height >= smallestTile }), !frames.isEmpty {
+            let covered = frames.map { $0.width * $0.height }.reduce(0, +)
+            let isCrowded = frames.contains { a in frames.filter { $0.minX == a.minX }.count > 8 }
+            if !isCrowded, abs(covered - wide.width * wide.height) > 1 { broke = "tiles" }
+        }
+        if !frames.allSatisfy(wide.contains) || frames.contains(where: { $0.width < 99 || $0.height < 99 }) { broke = "tile sizes" }
         var copy = WorkspaceState<Int>()
+        if step % 20 == 0 {
+            for window in state.allWindows { copy.restore(window, to: state.placement(of: window)!) }
+            if !sameFrames(state, copy) { broke = "restoring tiles" }
+        }
         copy.restoreDisplays(state.displayState)
         if copy.displayState != state.displayState { broke = "saving" }
-        if let what = broke { broke = "\(what) (seed \(seed), step \(step), action \(action))"; break runs }
+        if let what = broke { return "\(what) (seed \(seed), step \(step), action \(action))" }
     }
+    return nil
 }
+var problems = [String?](repeating: nil, count: 300)
+let lock = NSLock()
+DispatchQueue.concurrentPerform(iterations: problems.count) { seed in
+    let problem = randomRun(seed: seed)
+    lock.withLock { problems[seed] = problem }
+}
+let broke = problems.compactMap { $0 }.first
 check(broke == nil, "60000 random actions keep everything consistent\(broke.map { ": " + $0 } ?? "")")
 
 print(failures == 0 ? "All checks passed" : "\(failures) check(s) failed")

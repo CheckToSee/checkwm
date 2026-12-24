@@ -1,98 +1,251 @@
 import CoreGraphics
+import Foundation
 
-/// An ordered row of windows, left to right. Generic over the window type, so the
-/// ordering rules can be checked with plain numbers instead of real windows.
+/// A way to change the size of a tiled window.
+public enum Resize: String {
+    case wider, narrower, taller, shorter
+}
+
+/// A row of columns, left to right, each holding one or more windows stacked top to bottom.
+/// Generic over the window type, so the rules can be checked with plain numbers instead of
+/// real windows.
 public struct TilingRow<Window: Hashable> {
-    public private(set) var windows: [Window] = []
+    struct Tile {
+        var window: Window
+        /// Relative to the other windows in the column.
+        var height: CGFloat = 1
+    }
 
-    public init() {}
+    struct Column {
+        /// Lets windows find their column again after a restart.
+        var id = UUID()
+        /// Relative to the other columns in the row.
+        var width: CGFloat = 1
+        var tiles: [Tile]
+        /// The window that last had focus, which is the one to return to.
+        var recent: Window?
 
-    /// Adds `window` just right of `neighbor`, or at the end if `neighbor` isn't in the row.
-    public mutating func insert(_ window: Window, after neighbor: Window?) {
-        guard !windows.contains(window) else { return }
-        if let neighbor, let index = windows.firstIndex(of: neighbor) {
-            windows.insert(window, at: index + 1)
-        } else {
-            windows.append(window)
+        func visibleTiles(_ visible: Set<Window>) -> [Tile] { tiles.filter { visible.contains($0.window) } }
+
+        /// The window to focus when entering this column.
+        func entry(_ visible: Set<Window>) -> Window? {
+            if let recent, visible.contains(recent) { return recent }
+            return visibleTiles(visible).first?.window
         }
     }
 
+    /// Columns are never empty.
+    private(set) var columns: [Column] = []
+
+    public init() {}
+
+    /// Every window, column by column from the left, each from top to bottom.
+    public var windows: [Window] { columns.flatMap { $0.tiles.map(\.window) } }
+
+    private func position(of window: Window) -> (column: Int, tile: Int)? {
+        for (index, column) in columns.enumerated() {
+            if let tile = column.tiles.firstIndex(where: { $0.window == window }) { return (index, tile) }
+        }
+        return nil
+    }
+
+    func column(of window: Window) -> Column? { position(of: window).map { columns[$0.column] } }
+
+    // MARK: - Adding and removing
+
+    /// New columns get an average width, so they fit in even after others were resized.
+    private func newColumn(_ window: Window) -> Column {
+        Column(width: average(columns.map(\.width)), tiles: [Tile(window: window)])
+    }
+
+    /// Adds `window` in a new column just right of `neighbor`'s, or at the end if `neighbor`
+    /// isn't in the row.
+    public mutating func insert(_ window: Window, after neighbor: Window?) {
+        guard position(of: window) == nil else { return }
+        let index = neighbor.flatMap { position(of: $0) }.map { $0.column + 1 }
+        columns.insert(newColumn(window), at: index ?? columns.count)
+    }
+
     public mutating func insertFirst(_ window: Window) {
-        guard !windows.contains(window) else { return }
-        windows.insert(window, at: 0)
+        guard position(of: window) == nil else { return }
+        columns.insert(newColumn(window), at: 0)
+    }
+
+    /// Adds a window at the bottom of the column with this ID, or as a new last column.
+    mutating func restore(_ window: Window, column id: UUID, width: CGFloat, height: CGFloat) {
+        guard position(of: window) == nil else { return }
+        func usable(_ size: CGFloat) -> CGFloat { size.isFinite && size > 0 ? size : 1 }
+        let tile = Tile(window: window, height: usable(height))
+        if let index = columns.firstIndex(where: { $0.id == id }) {
+            columns[index].tiles.append(tile)
+        } else {
+            columns.append(Column(id: id, width: usable(width), tiles: [tile]))
+        }
     }
 
     public mutating func remove(_ window: Window) {
-        windows.removeAll { $0 == window }
+        guard let (column, tile) = position(of: window) else { return }
+        columns[column].tiles.remove(at: tile)
+        if columns[column].recent == window { columns[column].recent = nil }
+        if columns[column].tiles.isEmpty { columns.remove(at: column) }
     }
 
-    /// The nearest window in `visible` on that side, or nil if there is none.
-    /// Minimized windows and those on another desktop are skipped. Up and down have no neighbors.
-    public func neighbor(
-        of window: Window, toward direction: Direction, among visible: Set<Window>
-    ) -> Window? {
-        guard let index = windows.firstIndex(of: window) else { return nil }
+    // MARK: - Getting around
+
+    mutating func noteFocus(_ window: Window) {
+        guard let column = position(of: window)?.column else { return }
+        columns[column].recent = window
+    }
+
+    /// The nearest column on that side with a window in `visible`.
+    private func neighborColumn(of index: Int, toward direction: Direction, among visible: Set<Window>) -> Int? {
+        func isVisible(_ index: Int) -> Bool { !columns[index].visibleTiles(visible).isEmpty }
         switch direction {
-        case .left: return windows[..<index].last { visible.contains($0) }
-        case .right: return windows[(index + 1)...].first { visible.contains($0) }
+        case .left: return columns.indices[..<index].last(where: isVisible)
+        case .right: return columns.indices[(index + 1)...].first(where: isVisible)
         case .up, .down: return nil
         }
     }
 
-    /// Swaps `window` with its nearest visible neighbor. Does nothing at the end of the row.
-    public mutating func move(_ window: Window, toward direction: Direction, among visible: Set<Window>) {
-        guard let other = neighbor(of: window, toward: direction, among: visible),
-              let from = windows.firstIndex(of: window),
-              let to = windows.firstIndex(of: other)
-        else { return }
-        windows.swapAt(from, to)
-    }
-}
-
-/// No column is planned narrower than this, even if its app would allow it.
-public let narrowestColumn: CGFloat = 100
-
-/// Splits `area` into one column per entry of `minWidths` (0 means no known minimum).
-/// Columns are equal unless one needs more than its share; the rest then split what's left.
-/// If the minimums can't all fit, columns overlap evenly but stay inside `area`.
-public func columns(minWidths: [CGFloat], in area: CGRect) -> [CGRect] {
-    guard !minWidths.isEmpty else { return [] }
-    let needed = minWidths.map { min(max($0, narrowestColumn), area.width) }
-    let total = needed.reduce(0, +)
-
-    func column(x: CGFloat, width: CGFloat) -> CGRect {
-        CGRect(x: x, y: area.minY, width: width, height: area.height)
-    }
-
-    if total > area.width {
-        guard needed.count > 1 else { return [area] }
-        let squeeze = (area.width - needed.last!) / (total - needed.last!)
-        var offset: CGFloat = 0
-        return needed.map { width in
-            let x = min(area.minX + (offset * squeeze).rounded(.down), area.maxX - width)
-            offset += width
-            return column(x: x, width: width)
+    /// The nearest window in `visible` on that side, or nil if there is none. Going sideways
+    /// leads to the window last used in that column.
+    /// Minimized windows and those on another desktop are skipped.
+    public func neighbor(
+        of window: Window, toward direction: Direction, among visible: Set<Window>
+    ) -> Window? {
+        guard let (column, tile) = position(of: window) else { return nil }
+        let stack = columns[column].tiles.map(\.window)
+        switch direction {
+        case .up: return stack[..<tile].last(where: visible.contains)
+        case .down: return stack[(tile + 1)...].first(where: visible.contains)
+        case .left, .right:
+            return neighborColumn(of: column, toward: direction, among: visible)
+                .flatMap { columns[$0].entry(visible) }
         }
     }
 
-    // Give wide windows their minimum, then recompute the equal share for the others.
-    // A smaller share can push another window over its limit, so repeat until none is.
-    var widths = [CGFloat?](repeating: nil, count: needed.count)
-    var share = area.width / CGFloat(needed.count)
-    while let index = needed.indices.first(where: { widths[$0] == nil && needed[$0] > share }) {
-        widths[index] = needed[index]
-        let used = widths.compactMap { $0 }
-        share = (area.width - used.reduce(0, +)) / CGFloat(max(needed.count - used.count, 1))
+    /// The window to focus when arriving from another display, moving in `direction`.
+    func entry(movingToward direction: Direction, among visible: Set<Window>) -> Window? {
+        let entries = columns.compactMap { $0.entry(visible) }
+        switch direction {
+        case .right: return entries.first
+        case .left: return entries.last
+        case .up, .down: return nil
+        }
     }
 
-    // Rounding the edges, not the widths, stops errors from adding up across the row.
-    var position: CGFloat = 0
-    var left = area.minX
-    return needed.indices.map { index in
-        position += widths[index] ?? share
-        let isLast = index == needed.count - 1
-        let right = isLast ? area.maxX : area.minX + (position + 0.001).rounded(.down)
-        defer { left = right }
-        return column(x: left, width: right - left)
+    // MARK: - Rearranging
+
+    /// Moves `window` one step. Up and down swap it within its stack. Sideways, it first
+    /// leaves its stack, and a column of its own swaps with the next one.
+    /// Returns false if there's nowhere to go.
+    @discardableResult
+    public mutating func move(_ window: Window, toward direction: Direction, among visible: Set<Window>) -> Bool {
+        guard let (column, tile) = position(of: window) else { return false }
+        switch direction {
+        case .up, .down:
+            guard let other = neighbor(of: window, toward: direction, among: visible),
+                  let target = position(of: other)
+            else { return false }
+            columns[column].tiles.swapAt(tile, target.tile)
+        case .left, .right:
+            if isStacked(window, among: visible) {
+                leaveStack(window, toward: direction)
+            } else if let target = neighborColumn(of: column, toward: direction, among: visible) {
+                columns.swapAt(column, target)
+            } else {
+                return false
+            }
+        }
+        return true
     }
+
+    private func isStacked(_ window: Window, among visible: Set<Window>) -> Bool {
+        column(of: window)?.visibleTiles(visible).contains { $0.window != window } ?? false
+    }
+
+    private mutating func leaveStack(_ window: Window, toward direction: Direction) {
+        guard let column = position(of: window)?.column else { return }
+        let new = newColumn(window)
+        remove(window)
+        columns.insert(new, at: direction == .left ? column : column + 1)
+    }
+
+    /// Puts `window` at the bottom of the column on its left, or if it's already stacked,
+    /// in a column of its own again.
+    public mutating func toggleStacked(_ window: Window, among visible: Set<Window>) {
+        guard let column = position(of: window)?.column else { return }
+        if isStacked(window, among: visible) {
+            leaveStack(window, toward: .right)
+        } else if let target = neighborColumn(of: column, toward: .left, among: visible) {
+            // The target is further left, so removing this window doesn't change its index.
+            remove(window)
+            columns[target].tiles.append(Tile(window: window, height: average(columns[target].tiles.map(\.height))))
+            columns[target].recent = window
+        }
+    }
+
+    // MARK: - Sizes
+
+    /// Where each visible window goes. `minSizes` holds the sizes that apps refused to go below.
+    public func frames(
+        in area: CGRect, among visible: Set<Window>, minSizes: [Window: CGSize] = [:]
+    ) -> [(window: Window, frame: CGRect)] {
+        let shown = columns.map { (width: $0.width, tiles: $0.visibleTiles(visible)) }.filter { !$0.tiles.isEmpty }
+        let across = WMCore.columns(
+            minWidths: shown.map { minWidth($0.tiles, minSizes) }, weights: shown.map(\.width), in: area
+        )
+        return zip(shown, across).flatMap { column, frame in
+            let down = rows(
+                minHeights: column.tiles.map { minSizes[$0.window]?.height ?? 0 },
+                weights: column.tiles.map(\.height), in: frame
+            )
+            return zip(column.tiles, down).map { ($0.window, $1) }
+        }
+    }
+
+    private func minWidth(_ tiles: [Tile], _ minSizes: [Window: CGSize]) -> CGFloat {
+        tiles.map { minSizes[$0.window]?.width ?? 0 }.max() ?? 0
+    }
+
+    /// Changes the window's column width or its height in the stack by a twentieth of `area`,
+    /// or by less if a window would get too small. The others share the difference.
+    public mutating func resize(
+        _ window: Window, _ change: Resize, in area: CGRect, among visible: Set<Window>,
+        minSizes: [Window: CGSize] = [:]
+    ) {
+        guard visible.contains(window), let (column, _) = position(of: window) else { return }
+        switch change {
+        case .wider, .narrower:
+            let shown = columns.indices.filter { !columns[$0].visibleTiles(visible).isEmpty }
+            let weights = resized(
+                shown.map { columns[$0].width },
+                minimums: shown.map { minWidth(columns[$0].visibleTiles(visible), minSizes) },
+                index: shown.firstIndex(of: column)!, by: change == .wider ? 0.05 : -0.05, total: area.width
+            )
+            for (index, weight) in zip(shown, weights) { columns[index].width = weight }
+        case .taller, .shorter:
+            let tiles = columns[column].tiles
+            let shown = tiles.indices.filter { visible.contains(tiles[$0].window) }
+            let weights = resized(
+                shown.map { tiles[$0].height },
+                minimums: shown.map { minSizes[tiles[$0].window]?.height ?? 0 },
+                index: shown.firstIndex { tiles[$0].window == window }!,
+                by: change == .taller ? 0.05 : -0.05, total: area.height
+            )
+            for (index, weight) in zip(shown, weights) { columns[column].tiles[index].height = weight }
+        }
+    }
+
+    /// Makes all columns equally wide, and the windows in each stack equally tall.
+    public mutating func balance() {
+        for column in columns.indices {
+            columns[column].width = 1
+            for tile in columns[column].tiles.indices { columns[column].tiles[tile].height = 1 }
+        }
+    }
+}
+
+private func average(_ weights: [CGFloat]) -> CGFloat {
+    weights.isEmpty ? 1 : weights.reduce(0, +) / CGFloat(weights.count)
 }

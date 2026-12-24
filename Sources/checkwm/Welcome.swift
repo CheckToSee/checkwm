@@ -35,6 +35,9 @@ enum Welcome {
 
                 H / L: focus the window to the left / right
                 Shift + H / L: move the window
+                S: stack the window below the ones on its left, or take it out
+                J / K: focus the window below / above in a stack
+                = / −: make the window wider / narrower
                 1–9: switch workspace
                 Shift + 1–9: send the window to a workspace
                 F: fullscreen

@@ -10,8 +10,8 @@ final class WindowManager {
     private let tracker = WindowTracker()
     private var state = WorkspaceState<AXWindow>()
 
-    /// Widths that apps refused to go below.
-    private var minWidths: [AXWindow: CGFloat] = [:]
+    /// Sizes that apps refused to go below.
+    private var minSizes: [AXWindow: CGSize] = [:]
     /// Where parked windows were before being moved out of view.
     private var framesBeforeParking: [AXWindow: CGRect] = [:]
 
@@ -130,6 +130,9 @@ final class WindowManager {
         case .move(let direction): moveFocusedWindow(to: direction)
         case .switchToWorkspace(let number): switchToWorkspace(number)
         case .sendToWorkspace(let number): sendFocusedWindow(toWorkspace: number)
+        case .resize(let change): resizeFocusedWindow(change)
+        case .balance: balanceSizes()
+        case .stack: toggleStacked()
         case .fullscreen: toggleFullscreen()
         case .float: toggleFloating()
         case .close: closeFocusedWindow()
@@ -161,8 +164,8 @@ final class WindowManager {
         }
     }
 
-    /// Moves a tiled window along the row, then on to the next display. Anything else snaps
-    /// to half of its screen.
+    /// Moves a tiled window along its row or stack, then on to the next display. Anything else
+    /// snaps to half of its screen.
     func moveFocusedWindow(to direction: Direction) {
         guard let window = AXWindow.focused(), let frame = window.frame else {
             NSLog("checkwm: no focused window (or no Accessibility permission)")
@@ -175,19 +178,49 @@ final class WindowManager {
 
         let isTiled = home != nil && !state.isFloating(window)
         let visible = tracker.visibleWindows()
-        if isTiled, state.neighbor(of: window, toward: direction, among: visible) != nil {
-            state.move(window, toward: direction, among: visible)
+        if isTiled, state.move(window, toward: direction, among: visible) {
             layOut()  // Right away, so the cursor goes to the window's new position.
         } else if isTiled, let next = neighbor(of: display, toward: direction, in: displays) {
             state.move(window, toward: direction, ontoDisplay: next.id)
             layOut()
-        } else if !isTiled || direction == .up || direction == .down {
+        } else if !isTiled {
             place(window, at: half(of: display.area, toward: direction))
         }
         centerCursor(on: window)
     }
 
-    /// Focuses the next window along the row, then goes on to the next display.
+    /// The focused window and its workspace, if it's tiled, on screen and not fullscreen.
+    private func focusedTile() -> (window: AXWindow, workspace: Int)? {
+        guard let window = AXWindow.focused(), let home = state.workspace(of: window),
+              !state.isFloating(window), state.display(showing: home) != nil,
+              state.fullscreenWindow(in: home) == nil
+        else { return nil }
+        return (window, home)
+    }
+
+    /// Stacks the focused window below the ones on its left, or takes it out of its stack.
+    func toggleStacked() {
+        guard let (window, _) = focusedTile() else { return }
+        state.toggleStacked(window, among: tracker.visibleWindows())
+        layOut()
+        centerCursor(on: window)
+    }
+
+    func resizeFocusedWindow(_ change: Resize) {
+        guard let (window, home) = focusedTile(),
+              let display = connectedDisplays().first(where: { $0.id == state.display(showing: home) })
+        else { return }
+        state.resize(window, change, in: display.area, among: tracker.visibleWindows(), minSizes: minSizes)
+        layOut()
+    }
+
+    /// Makes the columns of the current workspace equally wide, and stacked windows equally tall.
+    func balanceSizes() {
+        state.balance(state.active)
+        layOut()
+    }
+
+    /// Focuses the next window in the row or stack, then goes on to the next display.
     func focusNeighbor(toward direction: Direction) {
         let visible = tracker.visibleWindows()
         if let window = AXWindow.focused(),
@@ -206,11 +239,10 @@ final class WindowManager {
         else { return }
         state.focusDisplay(next.id)
         ignoreFocusElsewhere()
-        let row = state.row(state.active).filter(visible.contains)
         // Enter from the near side, unless one window fills the display.
-        if state.fullscreenWindow(in: state.active) == nil {
-            if direction == .right, let first = row.first { state.noteFocus(first) }
-            if direction == .left, let last = row.last { state.noteFocus(last) }
+        if state.fullscreenWindow(in: state.active) == nil,
+           let entry = state.entry(into: state.active, movingToward: direction, among: visible) {
+            state.noteFocus(entry)
         }
         reportWorkspaces()
         focusActiveWorkspace()
@@ -296,7 +328,7 @@ final class WindowManager {
         case .closed:
             if window == state.activeFocus { passFocusOn(from: window) }
             state.remove(window)
-            minWidths[window] = nil
+            minSizes[window] = nil
             framesBeforeParking[window] = nil
             ignoreFocusElsewhere()
         case .minimized, .hidden:
@@ -337,10 +369,10 @@ final class WindowManager {
     /// It doesn't when an app's last window closes: the app stays in front with no window.
     private func passFocusOn(from window: AXWindow) {
         let visible = tracker.visibleWindows()
-        if let next = state.neighbor(of: window, toward: .left, among: visible)
-            ?? state.neighbor(of: window, toward: .right, among: visible) {
-            state.noteFocus(next)
-        }
+        let next = [Direction.up, .down, .left, .right].lazy.compactMap { [state] in
+            state.neighbor(of: window, toward: $0, among: visible)
+        }.first
+        if let next { state.noteFocus(next) }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
             if AXWindow.focused() == nil { self?.focusActiveWorkspace() }
         }
@@ -434,14 +466,13 @@ final class WindowManager {
                 toPark.remove(window)
                 continue
             }
-            let tiled = state.row(workspace).filter(visible.contains)
-            let frames = columns(minWidths: tiled.map { minWidths[$0] ?? 0 }, in: display.area)
-            for (window, frame) in zip(tiled, frames) {
+            let tiles = state.frames(of: workspace, in: display.area, among: visible, minSizes: minSizes)
+            for (window, frame) in tiles {
                 place(window, at: frame)
                 framesBeforeParking[window] = nil
                 placed.append((window, frame))
+                toPark.remove(window)
             }
-            toPark.subtract(tiled)
             for window in toPark where state.isFloating(window) && state.workspace(of: window) == workspace {
                 unparkFloating(window, on: display)
                 toPark.remove(window)
@@ -500,19 +531,26 @@ final class WindowManager {
     /// can limit itself to the size of the old one until it notices.
     private func checkSizes(of placed: [(AXWindow, CGRect)]) {
         let count = layoutCount
-        // Some apps resize a moment late, so reading the width right away could mislead us.
+        // Some apps resize a moment late, so reading the size right away could mislead us.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
             guard let self, self.layoutCount == count else { return }  // A newer layout will check.
             var learned = false
             for (window, target) in placed {
                 self.place(window, at: target)
+                guard let actual = window.frame?.size else { continue }
+                var known = self.minSizes[window] ?? .zero
                 // Terminals round to whole character cells, so ignore less than about one cell.
-                guard let width = window.frame?.width, width > target.width + 12,
-                      width > self.minWidths[window] ?? 0
-                else { continue }
-                NSLog("checkwm: learned a minimum width of %.0f", width)
-                self.minWidths[window] = width
-                learned = true
+                if actual.width > target.width + 12, actual.width > known.width {
+                    NSLog("checkwm: learned a minimum width of %.0f", actual.width)
+                    known.width = actual.width
+                    learned = true
+                }
+                if actual.height > target.height + 30, actual.height > known.height {
+                    NSLog("checkwm: learned a minimum height of %.0f", actual.height)
+                    known.height = actual.height
+                    learned = true
+                }
+                self.minSizes[window] = known
             }
             if learned { self.layOut() }
         }

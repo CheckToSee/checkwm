@@ -4,6 +4,8 @@ public enum Command: Equatable {
     case move(Direction)
     case switchToWorkspace(Int)
     case sendToWorkspace(Int)
+    case resize(Resize)
+    case balance, stack
     case fullscreen, float, close
     case openTerminal, openBrowser, openFiles
 }
@@ -61,6 +63,16 @@ public struct Config {
         bind ctrl+alt+shift+l move right
         bind ctrl+alt+shift+left move left
         bind ctrl+alt+shift+right move right
+
+        # Stack the focused window below the ones on its left, or take it out again
+        bind ctrl+alt+s stack
+
+        # Resize the focused window, or make all sizes equal again
+        bind ctrl+alt+equal resize wider
+        bind ctrl+alt+minus resize narrower
+        bind ctrl+alt+shift+equal resize taller
+        bind ctrl+alt+shift+minus resize shorter
+        bind ctrl+alt+0 balance
 
         # Change the focused window
         bind ctrl+alt+f fullscreen
@@ -150,6 +162,9 @@ public struct Config {
         case ("fullscreen", 1): return .fullscreen
         case ("float", 1): return .float
         case ("close", 1): return .close
+        case ("stack", 1): return .stack
+        case ("balance", 1): return .balance
+        case ("resize", 2): return Resize(rawValue: words[1]).map(Command.resize)
         case ("open-terminal", 1): return .openTerminal
         case ("open-browser", 1): return .openBrowser
         case ("open-files", 1): return .openFiles
