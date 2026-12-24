@@ -54,6 +54,8 @@ All of the defaults use **Control + Option**, plus the keys below.
 | `0` | Make all sizes in the workspace equal again |
 | `F` | Fill the screen with the window, or go back |
 | `Shift` + `F` | Float the window, or tile it again |
+| `Space` | Focus the last used floating window, or go back to the tiled ones |
+| `G` | Turn gaps on or off |
 | `Q` | Close the window |
 | `1`–`9` | Switch to a workspace |
 | `Shift` + `1`–`9` | Send the window to a workspace |
@@ -63,6 +65,9 @@ All of the defaults use **Control + Option**, plus the keys below.
 
 When there's no window left in a direction, focusing or moving continues onto the next display.
 Moving a floating window snaps it to that half of the screen.
+
+If you switch between several keyboard layouts, macOS may already use Control + Option + Space to
+change input source. Turn that off in System Settings, or bind `focus-floating` to something else.
 
 ## Menu bar
 
@@ -85,12 +90,22 @@ from the menu to open it, then **Reload Config** to apply your changes.
 set terminal iTerm
 set browser Google Chrome
 
+# Space around tiled windows, in points from 0 to 100
+set gaps on
+set outer-gap 12
+set inner-gap 6
+
 # Add or replace a shortcut
 bind ctrl+alt+x close
 
 # Turn a shortcut off
 unbind ctrl+alt+q
 ```
+
+Gaps are off by default, and 8 points wide once turned on. `outer-gap` is the space along the
+screen edges and `inner-gap` the space between windows. `set gaps` decides how they start out; the
+shortcut turns them on or off until checkwm restarts or the config is reloaded. Fullscreen windows
+have no gaps.
 
 If a line can't be used, the rest still applies, and the menu shows **Config problems** with the
 details.
@@ -109,7 +124,7 @@ details.
 | `focus`, `move` | `left`, `right`, `up`, `down` |
 | `resize` | `wider`, `narrower`, `taller`, `shorter` |
 | `workspace`, `send` | `1` to `9` |
-| `stack`, `balance`, `fullscreen`, `float`, `close` | none |
+| `stack`, `balance`, `toggle-gaps`, `fullscreen`, `float`, `focus-floating`, `close` | none |
 | `open-terminal`, `open-browser`, `open-files` | none |
 
 ## Good to know

@@ -29,6 +29,8 @@ public struct WorkspaceState<Window: Hashable> {
     private var floating: [Window: Int] = [:]
     private var focused: [Int: Window] = [:]
     private var fullscreen: [Int: Window] = [:]
+    /// Every window that has had focus, most recent last.
+    private var recent: [Window] = []
 
     /// Connected displays, main one first. Starts with a stand-in until `setDisplays`.
     public private(set) var displays = [Self.noDisplay]
@@ -168,6 +170,7 @@ public struct WorkspaceState<Window: Hashable> {
     public mutating func remove(_ window: Window) {
         guard let home = workspace(of: window) else { return }
         floating[window] = nil
+        recent.removeAll { $0 == window }
         rows[home]?.remove(window)
         if focused[home] == window { focused[home] = nil }
         if fullscreen[home] == window { fullscreen[home] = nil }
@@ -176,10 +179,16 @@ public struct WorkspaceState<Window: Hashable> {
     /// Focusing a different window ends fullscreen, since that window would be hidden.
     public mutating func noteFocus(_ window: Window) {
         guard let home = workspace(of: window) else { return }
-        focused[home] = window
-        rows[home]?.noteFocus(window)
+        markFocused(window, in: home)
         if fullscreen[home] != window { fullscreen[home] = nil }
         if let display = display(showing: home) { focusedDisplay = display }
+    }
+
+    private mutating func markFocused(_ window: Window, in home: Int) {
+        focused[home] = window
+        rows[home]?.noteFocus(window)
+        recent.removeAll { $0 == window }
+        recent.append(window)
     }
 
     public mutating func toggleFullscreen(_ window: Window) {
@@ -193,7 +202,9 @@ public struct WorkspaceState<Window: Hashable> {
         guard let home = workspace(of: window), home != number else { return }
         if !hasWindows(number), display(showing: number) == nil { homes[number] = focusedDisplay }
         let wasFloating = isFloating(window)
+        let recentBefore = recent
         remove(window)
+        recent = recentBefore
         if wasFloating {
             floating[window] = number
         } else {
@@ -235,10 +246,7 @@ public struct WorkspaceState<Window: Hashable> {
                 height: placement.height ?? 1
             )
         }
-        if placement.isFocused {
-            focused[home] = window
-            rows[home]?.noteFocus(window)
-        }
+        if placement.isFocused { markFocused(window, in: home) }
         if placement.isFullscreen { fullscreen[home] = window }
     }
 
@@ -253,6 +261,18 @@ public struct WorkspaceState<Window: Hashable> {
     ) -> Window? {
         guard let home = workspace(of: window) else { return nil }
         return rows[home]?.neighbor(of: window, toward: direction, among: visible)
+    }
+
+    /// The window to focus when switching between floating and tiled windows in the active
+    /// workspace: the last one used of the other kind, or nil if there is none.
+    public func otherKind(from window: Window?, among visible: Set<Window>) -> Window? {
+        // Focus can also be on something we don't manage, such as a dialog.
+        let current = window.flatMap { workspace(of: $0) == active ? $0 : nil } ?? activeFocus
+        let wantsFloating = !(current.map(isFloating) ?? false)
+        let candidates = allWindows.filter {
+            workspace(of: $0) == active && isFloating($0) == wantsFloating && visible.contains($0)
+        }
+        return recent.last(where: candidates.contains) ?? candidates.first
     }
 
     /// The window to focus when arriving in a workspace from another display.
@@ -276,10 +296,10 @@ public struct WorkspaceState<Window: Hashable> {
 
     public mutating func resize(
         _ window: Window, _ change: Resize, in area: CGRect, among visible: Set<Window>,
-        minSizes: [Window: CGSize] = [:]
+        minSizes: [Window: CGSize] = [:], gap: CGFloat = 0
     ) {
         guard let home = workspace(of: window) else { return }
-        rows[home]?.resize(window, change, in: area, among: visible, minSizes: minSizes)
+        rows[home]?.resize(window, change, in: area, among: visible, minSizes: minSizes, gap: gap)
     }
 
     /// Undoes all resizing in a workspace.
@@ -289,9 +309,10 @@ public struct WorkspaceState<Window: Hashable> {
 
     /// Where the tiled windows of a workspace go when it's shown in `area`.
     public func frames(
-        of workspace: Int, in area: CGRect, among visible: Set<Window>, minSizes: [Window: CGSize] = [:]
+        of workspace: Int, in area: CGRect, among visible: Set<Window>,
+        minSizes: [Window: CGSize] = [:], gap: CGFloat = 0
     ) -> [(window: Window, frame: CGRect)] {
-        rows[workspace]?.frames(in: area, among: visible, minSizes: minSizes) ?? []
+        rows[workspace]?.frames(in: area, among: visible, minSizes: minSizes, gap: gap) ?? []
     }
 
     /// Moves a tiled window to another display's workspace, entering from the side it came

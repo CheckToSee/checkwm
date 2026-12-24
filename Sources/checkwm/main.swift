@@ -92,6 +92,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if AppLauncher.find(config.terminal) == nil { problems.append("Can't find \(config.terminal)") }
         if AppLauncher.findBrowser(config.browser) == nil { problems.append("Can't find \(config.browser)") }
 
+        windowManager.use(config)
         hotkeys.unregisterAll()
         for (combo, command) in config.bindings {
             let problem = hotkeys.register(combo) { [windowManager] in

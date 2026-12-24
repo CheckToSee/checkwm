@@ -1,11 +1,12 @@
 /// Something a shortcut can do.
 public enum Command: Equatable {
     case focus(Direction)
+    case focusFloating
     case move(Direction)
     case switchToWorkspace(Int)
     case sendToWorkspace(Int)
     case resize(Resize)
-    case balance, stack
+    case balance, stack, toggleGaps
     case fullscreen, float, close
     case openTerminal, openBrowser, openFiles
 }
@@ -29,6 +30,12 @@ public struct Config {
     public var bindings: [KeyCombo: Command] = [:]
     public var terminal = ""
     public var browser = ""
+    /// Whether gaps start out on. A shortcut can change it until the config is loaded again.
+    public var gaps = false
+    /// Between tiled windows and the edges of the screen.
+    public var outerGap = 0
+    /// Between tiled windows.
+    public var innerGap = 0
     /// Lines that couldn't be used, described for the user. The rest still applies.
     public var problems: [String] = []
 
@@ -43,6 +50,12 @@ public struct Config {
         set terminal Terminal
         set browser default
 
+        # Space around tiled windows, in points: outer is along the screen edges, inner is
+        # between windows. "gaps" is whether they start on or off.
+        set gaps off
+        set outer-gap 8
+        set inner-gap 8
+
         # Open a new window
         bind ctrl+alt+return open-terminal
         bind ctrl+alt+b open-browser
@@ -55,6 +68,9 @@ public struct Config {
         bind ctrl+alt+l focus right
         bind ctrl+alt+left focus left
         bind ctrl+alt+right focus right
+
+        # Focus a floating window, or go back to the tiled ones
+        bind ctrl+alt+space focus-floating
 
         # Move the focused window
         bind ctrl+alt+shift+h move left
@@ -73,6 +89,9 @@ public struct Config {
         bind ctrl+alt+shift+equal resize taller
         bind ctrl+alt+shift+minus resize shorter
         bind ctrl+alt+0 balance
+
+        # Turn gaps on or off
+        bind ctrl+alt+g toggle-gaps
 
         # Change the focused window
         bind ctrl+alt+f fullscreen
@@ -127,6 +146,14 @@ public struct Config {
             switch arguments[0] {
             case "terminal": terminal = value
             case "browser": browser = value
+            case "gaps":
+                guard value == "on" || value == "off" else { return "\"gaps\" must be on or off" }
+                gaps = value == "on"
+            case "outer-gap", "inner-gap":
+                guard let size = Int(value), (0...100).contains(size) else {
+                    return "\"\(arguments[0])\" must be a whole number from 0 to 100"
+                }
+                if arguments[0] == "outer-gap" { outerGap = size } else { innerGap = size }
             default: return "unknown setting \"\(arguments[0])\""
             }
         case "bind":
@@ -164,6 +191,8 @@ public struct Config {
         case ("close", 1): return .close
         case ("stack", 1): return .stack
         case ("balance", 1): return .balance
+        case ("toggle-gaps", 1): return .toggleGaps
+        case ("focus-floating", 1): return .focusFloating
         case ("resize", 2): return Resize(rawValue: words[1]).map(Command.resize)
         case ("open-terminal", 1): return .openTerminal
         case ("open-browser", 1): return .openBrowser

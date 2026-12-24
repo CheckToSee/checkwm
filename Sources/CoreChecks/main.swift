@@ -264,7 +264,7 @@ func ctrlAlt(_ key: String, shift: Bool = false) -> KeyCombo {
     KeyCombo(key: key, modifiers: shift ? [.ctrl, .alt, .shift] : [.ctrl, .alt])
 }
 let standard = Config("")
-check(standard.problems.isEmpty && standard.bindings.count == 42, "the defaults are valid")
+check(standard.problems.isEmpty && standard.bindings.count == 44, "the defaults are valid")
 check(standard.bindings[ctrlAlt("h")] == .focus(.left) && standard.bindings[ctrlAlt("h", shift: true)] == .move(.left),
       "default focus and move")
 check(standard.bindings[ctrlAlt("9", shift: true)] == .sendToWorkspace(9), "default workspace shortcuts")
@@ -300,7 +300,7 @@ let broken = Config("""
     bind ctrl+alt+z float
     """)
 check(broken.problems.count == 9 && broken.problems[0].hasPrefix("Line 1:"), "bad lines are reported with their number")
-check(broken.bindings[ctrlAlt("z")] == .float && broken.bindings.count == 43, "good lines still apply")
+check(broken.bindings[ctrlAlt("z")] == .float && broken.bindings.count == 45, "good lines still apply")
 
 // Fullscreen
 var full = WorkspaceState<Int>()
@@ -456,6 +456,49 @@ damaged.shown = ["A": 1, "B": 1]
 damaged.focused = "A"
 reloaded.restoreDisplays(damaged)
 check(reloaded.displayState == multi.displayState, "a damaged save is ignored")
+
+// Switching between floating and tiled windows
+var kinds = WorkspaceState<Int>()
+for window in 1...4 { kinds.add(window); kinds.noteFocus(window) }
+let all: Set = [1, 2, 3, 4, 5]
+check(kinds.otherKind(from: 4, among: all) == nil, "nothing to switch to without floating windows")
+kinds.toggleFloating(1)
+kinds.toggleFloating(2)
+kinds.noteFocus(1)
+kinds.noteFocus(3)
+check(kinds.otherKind(from: 3, among: all) == 1, "switching goes to the last used floating window")
+check(kinds.otherKind(from: 1, among: all) == 3, "and back to the last used tiled one")
+check(kinds.otherKind(from: 3, among: [2, 3, 4]) == 2, "minimized floating windows are skipped")
+check(kinds.otherKind(from: 99, among: all) == 1, "from an unknown window, the last known focus counts")
+kinds.send(1, to: 2)
+check(kinds.otherKind(from: 3, among: all) == 2, "floating windows in other workspaces are skipped")
+kinds.toggleFullscreen(3)
+kinds.noteFocus(kinds.otherKind(from: 3, among: all)!)
+check(kinds.fullscreenWindow(in: 1) == nil, "switching ends fullscreen")
+
+// Gaps
+var gapped = WorkspaceState<Int>()
+for window in 1...3 { gapped.add(window); gapped.noteFocus(window) }
+gapped.toggleStacked(3, among: all)  // 1 on the left, 2 above 3 on the right.
+let gapArea = CGRect(x: 8, y: 33, width: 1010, height: 610)
+let gapFrames = gapped.frames(of: 1, in: gapArea, among: all, gap: 10).map(\.frame)
+check(gapFrames == [
+    CGRect(x: 8, y: 33, width: 500, height: 610),
+    CGRect(x: 518, y: 33, width: 500, height: 300), CGRect(x: 518, y: 343, width: 500, height: 300),
+], "gaps go between windows but not around them")
+let gapMinimum = gapped.frames(of: 1, in: gapArea, among: all, minSizes: [1: CGSize(width: 700, height: 0)], gap: 10)
+check(gapMinimum[0].frame.width == 700 && gapMinimum[1].frame.minX == 718, "minimum sizes don't include the gap")
+gapped.resize(1, .wider, in: gapArea, among: all, gap: 10)
+let gapResized = gapped.frames(of: 1, in: gapArea, among: all, gap: 10).map(\.frame)
+check(gapResized[0].width == 551 && gapResized[1].minX == 569 && gapResized[1].maxX == gapArea.maxX,
+      "resizing keeps the gap")
+check(!standard.gaps && standard.outerGap == 8 && standard.innerGap == 8, "gaps are off by default")
+let gapConfig = Config("set gaps on\nset outer-gap 20\nset inner-gap 0")
+check(gapConfig.gaps && gapConfig.outerGap == 20 && gapConfig.innerGap == 0 && gapConfig.problems.isEmpty,
+      "gaps can be configured")
+check(Config("set gaps maybe\nset outer-gap -1\nset inner-gap wide").problems.count == 3, "bad gap settings are reported")
+check(standard.bindings[KeyCombo(key: "space", modifiers: [.ctrl, .alt])] == .focusFloating
+      && standard.bindings[KeyCombo(key: "g", modifiers: [.ctrl, .alt])] == .toggleGaps, "both have default shortcuts")
 
 // Random actions: whatever happens, no window may be lost and no workspace shown twice.
 // Each run depends only on its seed, so they can share the processor cores.

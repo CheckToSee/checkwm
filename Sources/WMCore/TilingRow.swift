@@ -187,40 +187,49 @@ public struct TilingRow<Window: Hashable> {
 
     // MARK: - Sizes
 
-    /// Where each visible window goes. `minSizes` holds the sizes that apps refused to go below.
+    /// Where each visible window goes, with `gap` between them. `minSizes` holds the sizes that
+    /// apps refused to go below.
     public func frames(
-        in area: CGRect, among visible: Set<Window>, minSizes: [Window: CGSize] = [:]
+        in area: CGRect, among visible: Set<Window>, minSizes: [Window: CGSize] = [:], gap: CGFloat = 0
     ) -> [(window: Window, frame: CGRect)] {
+        // Every tile carries a gap on its right and bottom. Widening the area by one gap puts
+        // the last of them outside it.
+        let area = widened(area, by: gap)
         let shown = columns.map { (width: $0.width, tiles: $0.visibleTiles(visible)) }.filter { !$0.tiles.isEmpty }
         let across = WMCore.columns(
-            minWidths: shown.map { minWidth($0.tiles, minSizes) }, weights: shown.map(\.width), in: area
+            minWidths: shown.map { minWidth($0.tiles, minSizes) + gap }, weights: shown.map(\.width), in: area
         )
         return zip(shown, across).flatMap { column, frame in
             let down = rows(
-                minHeights: column.tiles.map { minSizes[$0.window]?.height ?? 0 },
+                minHeights: column.tiles.map { minHeight($0, minSizes) + gap },
                 weights: column.tiles.map(\.height), in: frame
             )
-            return zip(column.tiles, down).map { ($0.window, $1) }
+            return zip(column.tiles, down).map { ($0.window, widened($1, by: -gap)) }
         }
     }
 
     private func minWidth(_ tiles: [Tile], _ minSizes: [Window: CGSize]) -> CGFloat {
-        tiles.map { minSizes[$0.window]?.width ?? 0 }.max() ?? 0
+        max(tiles.map { minSizes[$0.window]?.width ?? 0 }.max() ?? 0, smallestTile)
+    }
+
+    private func minHeight(_ tile: Tile, _ minSizes: [Window: CGSize]) -> CGFloat {
+        max(minSizes[tile.window]?.height ?? 0, smallestTile)
     }
 
     /// Changes the window's column width or its height in the stack by a twentieth of `area`,
     /// or by less if a window would get too small. The others share the difference.
     public mutating func resize(
         _ window: Window, _ change: Resize, in area: CGRect, among visible: Set<Window>,
-        minSizes: [Window: CGSize] = [:]
+        minSizes: [Window: CGSize] = [:], gap: CGFloat = 0
     ) {
+        let area = widened(area, by: gap)  // As in `frames`.
         guard visible.contains(window), let (column, _) = position(of: window) else { return }
         switch change {
         case .wider, .narrower:
             let shown = columns.indices.filter { !columns[$0].visibleTiles(visible).isEmpty }
             let weights = resized(
                 shown.map { columns[$0].width },
-                minimums: shown.map { minWidth(columns[$0].visibleTiles(visible), minSizes) },
+                minimums: shown.map { minWidth(columns[$0].visibleTiles(visible), minSizes) + gap },
                 index: shown.firstIndex(of: column)!, by: change == .wider ? 0.05 : -0.05, total: area.width
             )
             for (index, weight) in zip(shown, weights) { columns[index].width = weight }
@@ -229,7 +238,7 @@ public struct TilingRow<Window: Hashable> {
             let shown = tiles.indices.filter { visible.contains(tiles[$0].window) }
             let weights = resized(
                 shown.map { tiles[$0].height },
-                minimums: shown.map { minSizes[tiles[$0].window]?.height ?? 0 },
+                minimums: shown.map { minHeight(tiles[$0], minSizes) + gap },
                 index: shown.firstIndex { tiles[$0].window == window }!,
                 by: change == .taller ? 0.05 : -0.05, total: area.height
             )
@@ -244,6 +253,10 @@ public struct TilingRow<Window: Hashable> {
             for tile in columns[column].tiles.indices { columns[column].tiles[tile].height = 1 }
         }
     }
+}
+
+private func widened(_ rect: CGRect, by gap: CGFloat) -> CGRect {
+    CGRect(x: rect.minX, y: rect.minY, width: rect.width + gap, height: rect.height + gap)
 }
 
 private func average(_ weights: [CGFloat]) -> CGFloat {

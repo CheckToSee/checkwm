@@ -12,6 +12,9 @@ final class WindowManager {
 
     /// Sizes that apps refused to go below.
     private var minSizes: [AXWindow: CGSize] = [:]
+    private var hasGaps = false
+    private var outerGap: CGFloat = 0
+    private var innerGap: CGFloat = 0
     /// Where parked windows were before being moved out of view.
     private var framesBeforeParking: [AXWindow: CGRect] = [:]
 
@@ -124,14 +127,24 @@ final class WindowManager {
 
     // MARK: - Commands
 
+    /// Call when the config has been loaded, which can be before `start`.
+    func use(_ config: Config) {
+        hasGaps = config.gaps
+        outerGap = CGFloat(config.outerGap)
+        innerGap = CGFloat(config.innerGap)
+        if hasStarted { scheduleLayout() }
+    }
+
     func perform(_ command: Command, config: Config) {
         switch command {
         case .focus(let direction): focusNeighbor(toward: direction)
+        case .focusFloating: focusOtherKind()
         case .move(let direction): moveFocusedWindow(to: direction)
         case .switchToWorkspace(let number): switchToWorkspace(number)
         case .sendToWorkspace(let number): sendFocusedWindow(toWorkspace: number)
         case .resize(let change): resizeFocusedWindow(change)
         case .balance: balanceSizes()
+        case .toggleGaps: toggleGaps()
         case .stack: toggleStacked()
         case .fullscreen: toggleFullscreen()
         case .float: toggleFloating()
@@ -210,7 +223,10 @@ final class WindowManager {
         guard let (window, home) = focusedTile(),
               let display = connectedDisplays().first(where: { $0.id == state.display(showing: home) })
         else { return }
-        state.resize(window, change, in: display.area, among: tracker.visibleWindows(), minSizes: minSizes)
+        state.resize(
+            window, change, in: tilingArea(of: display), among: tracker.visibleWindows(),
+            minSizes: minSizes, gap: hasGaps ? innerGap : 0
+        )
         layOut()
     }
 
@@ -218,6 +234,21 @@ final class WindowManager {
     func balanceSizes() {
         state.balance(state.active)
         layOut()
+    }
+
+    func toggleGaps() {
+        hasGaps.toggle()
+        scheduleLayout()
+    }
+
+    /// Goes from the tiled windows to the last used floating one, or back.
+    func focusOtherKind() {
+        guard let next = state.otherKind(from: AXWindow.focused(), among: tracker.visibleWindows())
+        else { return }
+        let wasFullscreen = state.fullscreenWindow(in: state.active) != nil
+        state.noteFocus(next)
+        if wasFullscreen { layOut() }  // The other window is parked, so bring it back first.
+        focus(next)
     }
 
     /// Focuses the next window in the row or stack, then goes on to the next display.
@@ -466,7 +497,10 @@ final class WindowManager {
                 toPark.remove(window)
                 continue
             }
-            let tiles = state.frames(of: workspace, in: display.area, among: visible, minSizes: minSizes)
+            let tiles = state.frames(
+                of: workspace, in: tilingArea(of: display), among: visible,
+                minSizes: minSizes, gap: hasGaps ? innerGap : 0
+            )
             for (window, frame) in tiles {
                 place(window, at: frame)
                 framesBeforeParking[window] = nil
@@ -481,6 +515,10 @@ final class WindowManager {
         for window in toPark { park(window, displays) }
         checkSizes(of: placed)
         scheduleSave()
+    }
+
+    private func tilingArea(of display: Display) -> CGRect {
+        hasGaps ? display.area.insetBy(dx: outerGap, dy: outerGap) : display.area
     }
 
     /// A floating window dragged to another display joins the workspace showing there.
