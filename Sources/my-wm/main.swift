@@ -43,7 +43,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        windowManager.restoreParkedWindows()
+        windowManager.prepareToQuit()
     }
 
     @objc private func gatherAllWindows() {

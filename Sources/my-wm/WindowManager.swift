@@ -15,6 +15,11 @@ final class WindowManager {
     /// Where parked windows were before being moved out of view.
     private var framesBeforeParking: [AXWindow: CGRect] = [:]
 
+    /// Saved windows not found yet, for example because they're on another desktop.
+    private var unclaimed: [SavedState.Window] = []
+    private var hasStarted = false
+    private var pendingSave: DispatchWorkItem?
+
     private var isLayoutScheduled = false
     private var layoutCount = 0
     /// Until this time, focus landing in another workspace is macOS's doing, not the user's.
@@ -29,7 +34,21 @@ final class WindowManager {
             self?.handle(event, window.window)
         }
         tracker.onScreenContentsChange = { [weak self] in self?.scheduleLayout() }
+        let saved = SavedState.load()
+        if let saved {
+            unclaimed = saved.windows
+            state.activate(saved.active)
+        }
+        ignoreFocusElsewhere()
         tracker.start()
+        claimSavedPlaces(for: state.allWindows)
+        hasStarted = true
+        if saved != nil {
+            layOut()
+            if let focused = AXWindow.focused(), let home = state.workspace(of: focused) {
+                if home == state.active { state.noteFocus(focused) } else { focusActiveWorkspace() }
+            }
+        }
 
         // The usable area changes when a display, the Dock or the menu bar does.
         NotificationCenter.default.addObserver(
@@ -41,10 +60,52 @@ final class WindowManager {
         ) { [weak self] _ in self?.scheduleLayout() }
     }
 
-    /// Puts parked windows back where they were. Call before quitting.
-    func restoreParkedWindows() {
+    /// Puts parked windows back where they were, and saves the arrangement for next time.
+    func prepareToQuit() {
+        guard hasStarted else { return }  // Don't replace a good save with an empty one.
         for (window, frame) in framesBeforeParking { window.setFrame(frame) }
-        framesBeforeParking = [:]
+        save()
+    }
+
+    // MARK: - Saving
+
+    private func save() {
+        pendingSave?.cancel()
+        let windows = state.allWindows.compactMap { window -> SavedState.Window? in
+            guard let traits = window.traits, let placement = state.placement(of: window) else { return nil }
+            return SavedState.Window(
+                traits: traits, placement: placement, frameBeforeParking: framesBeforeParking[window]
+            )
+        }
+        unclaimed.removeAll { !$0.isAppStillRunning }
+        SavedState(active: state.active, windows: windows + unclaimed).save()
+    }
+
+    /// Saves once things have been quiet for a moment, in case my-wm crashes later.
+    private func scheduleSave() {
+        pendingSave?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.save() }
+        pendingSave = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: work)
+    }
+
+    /// Moves windows that my-wm knew before it restarted back to their old places.
+    private func claimSavedPlaces(for windows: [AXWindow]) {
+        guard !unclaimed.isEmpty else { return }
+        let candidates = windows.compactMap { window in window.traits.map { (window: window, traits: $0) } }
+        // After startup, a window may simply be new, so only accept a certain match.
+        let pairs = matchWindows(
+            saved: unclaimed.map(\.traits), current: candidates.map(\.traits), exactOnly: hasStarted
+        ).sorted { $0.saved < $1.saved }  // Saved order is row order.
+
+        for pair in pairs {
+            let window = candidates[pair.current].window
+            state.restore(window, to: unclaimed[pair.saved].placement)
+            framesBeforeParking[window] = unclaimed[pair.saved].frameBeforeParking
+        }
+        let claimed = Set(pairs.map(\.saved))
+        unclaimed = unclaimed.indices.filter { !claimed.contains($0) }.map { unclaimed[$0] }
+        NSLog("my-wm: put %d window(s) back, %d not found", pairs.count, unclaimed.count)
     }
 
     // MARK: - Commands
@@ -133,6 +194,7 @@ final class WindowManager {
             return  // Focus alone doesn't change the layout.
         case .opened:
             state.add(window)
+            if hasStarted { claimSavedPlaces(for: [window]) }
             // Some apps set their own size just after opening, so check again.
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
                 self?.scheduleLayout()
@@ -253,6 +315,7 @@ final class WindowManager {
             }
         }
         learnMinWidths(from: Array(zip(tiled, frames)))
+        scheduleSave()
     }
 
     private func reportWorkspaces() {

@@ -126,6 +126,40 @@ busy.remove(1)
 busy.activate(9)
 check(busy.occupied == [1, 4], "empty workspaces don't count, even the active one")
 
+// Restoring placements
+var before = WorkspaceState<Int>()
+for window in [1, 2, 3, 4] { before.add(window) }
+before.move(4, toward: .left, among: [1, 2, 3, 4])
+before.toggleFloating(2)
+before.send(1, to: 6)
+before.toggleFullscreen(3)
+var after = WorkspaceState<Int>()
+for window in [4, 3, 2, 1] { after.add(window) }  // Found in a different order.
+for window in before.allWindows { after.restore(window, to: before.placement(of: window)!) }
+check(after.activeRow == before.activeRow && after.occupied == [1, 6], "restoring keeps workspaces and order")
+check([1, 2, 3, 4].allSatisfy { after.placement(of: $0) == before.placement(of: $0) },
+      "restoring keeps floating, focus and fullscreen")
+
+// Recognizing windows after a restart
+func traits(_ pid: Int32, _ title: String, x: CGFloat = 0, width: CGFloat = 500, started: Double? = 100) -> WindowTraits {
+    WindowTraits(pid: pid, appStarted: started, titleHash: title,
+                 frame: CGRect(x: x, y: 25, width: width, height: 875))
+}
+func matches(_ saved: [WindowTraits], _ current: [WindowTraits], exactOnly: Bool = false) -> [Int: Int] {
+    let pairs = matchWindows(saved: saved, current: current, exactOnly: exactOnly)
+    return Dictionary(uniqueKeysWithValues: pairs.map { ($0.saved, $0.current) })
+}
+let a = traits(1, "a"), b = traits(1, "b", x: 500)
+check(matches([a, b], [b, a]) == [0: 1, 1: 0], "matches whatever the order")
+check(matches([a, b], [traits(1, "new", x: 500), a]) == [0: 1, 1: 0], "a changed title still matches by position")
+check(matches([a, b], [traits(1, "b"), traits(1, "a", x: 500)]) == [0: 1, 1: 0], "title beats position")
+check(matches([a], [traits(2, "a")]).isEmpty, "never matches another app")
+check(matches([a], [traits(1, "a", started: 200)]).isEmpty, "never matches a restarted app")
+check(matches([a], [traits(1, "z", x: 9, width: 300)]) == [0: 0], "an app's only window matches anyway")
+check(matches([a, b], [traits(1, "z", x: 9, width: 300)]).isEmpty, "an unclear match is left alone")
+check(matches([a], [traits(1, "a", x: 9)], exactOnly: true).isEmpty, "exact matching needs title and position")
+check(matches([a, a], [a, a]).count == 2, "identical windows are each used once")
+
 // Fullscreen
 var full = WorkspaceState<Int>()
 for window in 1...3 { full.add(window) }

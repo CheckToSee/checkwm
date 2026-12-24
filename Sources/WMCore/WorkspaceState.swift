@@ -1,3 +1,11 @@
+/// Everything `WorkspaceState` knows about one window, apart from its order in the row.
+public struct Placement: Codable, Equatable {
+    public var workspace: Int
+    public var isFloating: Bool
+    public var isFocused: Bool
+    public var isFullscreen: Bool
+}
+
 /// Which windows belong to which workspace, in what order, and which one had focus.
 /// Every window is in exactly one workspace, either tiled in its row or floating.
 public struct WorkspaceState<Window: Hashable> {
@@ -86,6 +94,27 @@ public struct WorkspaceState<Window: Hashable> {
             rows[home]?.remove(window)
             floating[window] = home
         }
+    }
+
+    public func placement(of window: Window) -> Placement? {
+        guard let home = workspace(of: window) else { return nil }
+        return Placement(
+            workspace: home, isFloating: isFloating(window),
+            isFocused: focused[home] == window, isFullscreen: fullscreen[home] == window
+        )
+    }
+
+    /// Puts a window back where it was. Restoring a row's windows in order keeps that order.
+    public mutating func restore(_ window: Window, to placement: Placement) {
+        remove(window)
+        let home = placement.workspace
+        if placement.isFloating {
+            floating[window] = home
+        } else {
+            rows[home, default: TilingRow()].insert(window, after: nil)
+        }
+        if placement.isFocused { focused[home] = window }
+        if placement.isFullscreen { fullscreen[home] = window }
     }
 
     /// Brings the windows of every workspace into the active one.

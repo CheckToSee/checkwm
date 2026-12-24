@@ -43,6 +43,10 @@ struct AXWindow: Hashable {
         return AXUIElementGetPid(element, &pid) == .success ? pid : nil
     }
 
+    var title: String? {
+        Self.copyAttribute(kAXTitleAttribute, of: element) as? String
+    }
+
     var isMinimized: Bool {
         Self.copyAttribute(kAXMinimizedAttribute, of: element) as? Bool ?? false
     }
