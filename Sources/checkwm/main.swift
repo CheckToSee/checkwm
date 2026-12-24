@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import ServiceManagement
 import WMCore
 
 /// Owns the menu bar item and responds to app lifecycle events.
@@ -11,6 +12,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var terminationSignal: DispatchSourceSignal?
     private var problems: [String] = []
     private let problemsItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+    private let loginItem = NSMenuItem(title: "Start at Login", action: nil, keyEquivalent: "")
     private let permissionItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -23,6 +25,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             withTitle: "Bring All Windows Here", action: #selector(gatherAllWindows), keyEquivalent: ""
         )
         gatherItem.target = self
+        loginItem.target = self
+        loginItem.action = #selector(toggleStartAtLogin)
+        menu.addItem(loginItem)
         menu.addItem(withTitle: "Edit Config", action: #selector(openConfig), keyEquivalent: "").target = self
         menu.addItem(withTitle: "Reload Config", action: #selector(loadConfig), keyEquivalent: "").target = self
         menu.addItem(.separator())
@@ -41,10 +46,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         quitCleanlyOnTerminationSignal()
 
-        requestAccessibilityPermission()
         AXWindow.setMessagingTimeout(seconds: 0.5)
         loadConfig()
-        startWhenPermitted()
+        if AXIsProcessTrusted() {
+            windowManager.start()
+        } else {
+            Welcome.explainPermission()
+            startWhenPermitted()
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -67,6 +76,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Checks once a second until permission is granted, then starts tracking windows.
     private func startWhenPermitted() {
         if AXIsProcessTrusted() {
+            Welcome.explainTiling()
             windowManager.start()
         } else {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
@@ -93,6 +103,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NSLog("checkwm: loaded %d shortcuts", config.bindings.count)
     }
 
+    @objc private func toggleStartAtLogin() {
+        let service = SMAppService.mainApp
+        do {
+            if service.status == .enabled { try service.unregister() } else { try service.register() }
+        } catch {
+            NSLog("checkwm: could not change the login item: %@", "\(error)")
+        }
+        // The user turned it off in System Settings before, so only they can turn it back on.
+        if service.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
+    }
+
     @objc private func openConfig() {
         // The file has no extension, so macOS needs to be told which app to use.
         let editor = URL(fileURLWithPath: "/System/Applications/TextEdit.app")
@@ -104,17 +125,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         permissionItem.title = AXIsProcessTrusted()
             ? "Accessibility: granted"
             : "Accessibility: not granted"
+        loginItem.state = SMAppService.mainApp.status == .enabled ? .on : .off
         problemsItem.isHidden = problems.isEmpty
         problemsItem.title = "Config problems"
         let details = NSMenu()
         problems.forEach { details.addItem(withTitle: $0, action: nil, keyEquivalent: "") }
         problemsItem.submenu = details
-    }
-
-    /// Shows the system prompt if permission is missing; does nothing if already granted.
-    private func requestAccessibilityPermission() {
-        let promptKey = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
-        _ = AXIsProcessTrustedWithOptions([promptKey: true] as CFDictionary)
     }
 }
 
